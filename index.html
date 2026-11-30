@@ -235,13 +235,14 @@ const SCHEMAS = {
     fields:[
       {key:'kodeBarang',label:'Kode Barang',type:'text',required:true},
       {key:'namaBarang',label:'Nama Barang',type:'text',required:true},
+      {key:'brand',label:'Brand',type:'text'},
       {key:'kategori',label:'Kategori',type:'text'},
       {key:'satuan',label:'Satuan',type:'text'},
       {key:'hargaBeliTerakhir',label:'Harga Beli Terakhir',type:'number'},
       {key:'hargaJualStandar',label:'Harga Jual Standar',type:'number'},
       {key:'stokMinimum',label:'Stok Minimum',type:'number'},
       {key:'keterangan',label:'Keterangan',type:'text'},
-    ], listCols:['kodeBarang','namaBarang','kategori','satuan','hargaJualStandar'] },
+    ], listCols:['kodeBarang','namaBarang','brand','kategori','satuan','hargaJualStandar'] },
   masterSupplier:{ label:'Supplier', idField:'kodeSupplier', hasLaporan:false,
     fields:[
       {key:'kodeSupplier',label:'Kode Supplier',type:'text',required:true},
