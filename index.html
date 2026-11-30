@@ -2162,7 +2162,7 @@ function buildDocumentHTML(type, record){
       ${docFooterHTML('Hormat kami','Disetujui oleh')}`;
     }
   }
-  return `<div style="padding:24px;width:210mm;min-height:280mm;">
+  return `<div style="box-sizing:border-box;padding:24px;width:210mm;min-height:280mm;">
     ${letterheadHTML()}
     <div style="text-align:center;font-size:15px;font-weight:bold;text-decoration:underline;margin-bottom:4px;">${title}</div>
     <div style="text-align:center;font-size:11px;margin-bottom:18px;">No: ${nomor} | Tanggal: ${tanggal}</div>
@@ -2177,11 +2177,13 @@ function printDocument(doctype, id){
   if(doctype==='invoice' && record.quotationId) fileId = record.quotationId.replace('QUO','INV');
   if(doctype==='proforma') fileId = id.replace('QUO','PRO');
   const prefix = doctype==='invoice' ? (invoiceIsCash(record)?'nota':'invoice') : doctype;
-  const container = document.getElementById('printArea');
-  container.innerHTML = html;
+  if(typeof html2pdf==='undefined'){ showToast('Pustaka PDF belum termuat. Periksa koneksi internet lalu muat ulang.'); return; }
   const opt = { margin:5, filename:`${prefix}-${fileId}.pdf`, image:{type:'jpeg',quality:0.98}, html2canvas:{scale:2}, jsPDF:{unit:'mm',format:'a4',orientation:'portrait'} };
   showToast('Menyiapkan PDF…');
-  html2pdf().set(opt).from(container).save().then(()=>{ container.innerHTML=''; }).catch(()=>{ showToast('Gagal membuat PDF'); container.innerHTML=''; });
+  // Kirim sebagai string HTML: html2pdf membuat wadahnya sendiri di layar (bukan di #printArea yang
+  // posisinya di luar layar -> hasil PDF kosong karena CSS #printArea ikut tersalin ke klon).
+  const wrapped = `<div style="background:#fff;color:#111;font-family:Arial,sans-serif;">${html}</div>`;
+  html2pdf().set(opt).from(wrapped, 'string').save().catch(err=>{ console.error(err); showToast('Gagal membuat PDF'); });
 }
 
 /* Modal opsi cetak: pratinjau baris standar + isian manual */
