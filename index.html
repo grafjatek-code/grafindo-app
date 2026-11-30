@@ -1530,7 +1530,7 @@ function renderSalesTrackerForm(item){
       <div class="field"><label>Kontak Prospek</label><input type="text" name="kontakProspek" data-field="kontakProspek" value="${escapeHtml(d.kontakProspek||'')}"></div>
 
       <label style="display:block;font-size:11.5px;color:var(--ink-500);margin:14px 0 6px;">Kebutuhan Barang</label>
-      <div id="itemRows" data-row-type="tracker">
+      ${barangDatalistHTML()}<div id="itemRows" data-row-type="tracker">
         ${d.items.map((it,idx)=>renderTrackerItemRow(it,idx)).join('')}
       </div>
       <button type="button" class="btn btn-ghost btn-sm" data-action="add-item-row" data-row-type="tracker">+ Tambah baris</button>
@@ -1549,7 +1549,7 @@ function renderSalesTrackerForm(item){
 }
 function renderTrackerItemRow(it, idx){
   return `<div class="item-row" data-item-idx="${idx}" style="grid-template-columns:2.5fr 1fr auto;">
-    <input type="text" placeholder="Nama barang" data-item-field="namaBarang" value="${escapeHtml(it.namaBarang||'')}">
+    <input type="text" placeholder="Ketik / pilih dari Master Barang" list="masterBarangList" autocomplete="off" data-item-field="namaBarang" value="${escapeHtml(it.namaBarang||'')}">
     <input type="number" placeholder="Qty" data-item-field="qty" class="mono-input" value="${it.qty||1}">
     <button type="button" class="icon-btn" data-action="remove-item-row" data-idx="${idx}">${icon('trash')}</button>
   </div>`;
@@ -1773,7 +1773,7 @@ function renderQuotationForm(item){
       <div class="field"><label>Nama Customer (jika manual)</label><input type="text" name="namaCustomerManual" data-field="namaCustomerManual" value="${escapeHtml(d.namaCustomerManual||'')}"></div>
 
       <label style="display:block;font-size:11.5px;color:var(--ink-500);margin:14px 0 6px;">Item Barang</label>
-      <div id="itemRows" data-row-type="quotation">
+      ${barangDatalistHTML()}<div id="itemRows" data-row-type="quotation">
         ${d.items.map((it,idx)=>renderQuoItemRow(it,idx)).join('')}
       </div>
       <button type="button" class="btn btn-ghost btn-sm" data-action="add-item-row" data-row-type="quotation">+ Tambah baris</button>
@@ -1810,6 +1810,12 @@ function qAccess(field){
   const m = QUOTATION_FIELD_ACCESS[field];
   return m ? (m[role]||'hidden') : 'hidden';
 }
+/* Daftar pilihan barang dari Master Barang (nama + brand) */
+function barangLabel(b){ return (b.namaBarang||'') + (b.brand ? ' - '+b.brand : ''); }
+function barangDatalistHTML(){
+  const opts = (state.data.masterBarang||[]).map(b=>`<option value="${escapeHtml(barangLabel(b))}">${escapeHtml(b.kodeBarang||'')}</option>`).join('');
+  return `<datalist id="masterBarangList">${opts}</datalist>`;
+}
 function qInput(field, value, opts){
   opts = opts || {};
   const access = qAccess(field);
@@ -1819,7 +1825,8 @@ function qInput(field, value, opts){
   }
   const disabled = access==='view' ? 'disabled' : '';
   const cls = opts.number ? 'mono-input' : '';
-  return `<div class="field"><label>${opts.label}</label><input type="${opts.number?'number':'text'}" data-item-field="${field}" class="${cls}" value="${escVal}" ${disabled}></div>`;
+  const listAttr = (field==='namaBarang' && !disabled) ? 'list="masterBarangList" autocomplete="off" placeholder="Ketik / pilih dari Master Barang"' : '';
+  return `<div class="field"><label>${opts.label}</label><input type="${opts.number?'number':'text'}" data-item-field="${field}" class="${cls}" value="${escVal}" ${disabled} ${listAttr}></div>`;
 }
 function renderQuoItemRow(it, idx){
   const hargaJual = quoItemHargaJual(it);
@@ -2650,6 +2657,20 @@ document.addEventListener('click', function(e){
   }
 });
 
+
+document.addEventListener('change', function(e){
+  // Pilih barang dari Master -> isi otomatis Harga Beli referensi (bila kosong & kolomnya bisa diedit)
+  const t = e.target;
+  if(!t || !t.matches || !t.matches('#itemRows [data-item-field="namaBarang"]')) return;
+  const b = (state.data.masterBarang||[]).find(x=>barangLabel(x)===t.value);
+  if(!b) return;
+  const row = t.closest('[data-item-idx]');
+  const hb = row && row.querySelector('[data-item-field="hargaBeli"]');
+  if(hb && !hb.disabled && hb.type!=='hidden' && !(Number(hb.value)>0) && Number(b.hargaBeliTerakhir)>0){
+    hb.value = b.hargaBeliTerakhir;
+    hb.dispatchEvent(new Event('input', {bubbles:true}));
+  }
+});
 
 document.addEventListener('input', function(e){
   if(e.target.matches('[data-action="search"]')){
