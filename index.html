@@ -2015,7 +2015,11 @@ function getSigner(username){
   const sg = m && m[username];
   return (sg && (sg.nama || sg.ttd || sg.stempel)) ? sg : null;
 }
-function activeSigner(){ return (PRINT_SIGN && state.user) ? getSigner(state.user.username) : null; }
+let PRINT_SIGNER = null;
+function activeSigner(){
+  if(PRINT_SIGNER) return PRINT_SIGNER;
+  return (PRINT_SIGN && state.user) ? getSigner(state.user.username) : null;
+}
 /* Ukuran PNG dibaca dari header (sinkron), agar penempatan gambar memakai piksel pasti — lebih andal di html2canvas */
 function pngSize(dataUrl){
   try{
@@ -2029,24 +2033,34 @@ function fitBox(dataUrl, maxW, maxH){
   const k = Math.min(maxW/sz.w, maxH/sz.h);
   return {w:Math.max(1,Math.round(sz.w*k)), h:Math.max(1,Math.round(sz.h*k))};
 }
+function loadImg(src){ return new Promise(res=>{ const i=new Image(); i.onload=()=>res(i); i.onerror=()=>res(null); i.src=src; }); }
+/* Gabungkan tanda tangan + stempel menjadi SATU gambar (200x86 px, resolusi 2x) sebelum dicetak.
+   Dengan satu gambar biasa tanpa posisi absolut, hasil PDF tidak bisa merusak/menghilangkan teks di bawahnya. */
+async function composeSignature(sg){
+  const S = 2, BW = 200, BH = 86;
+  const c = document.createElement('canvas'); c.width = BW*S; c.height = BH*S;
+  const ctx = c.getContext('2d');
+  if(sg.ttd){
+    const im = await loadImg(sg.ttd);
+    if(im){ const f = fitBox(sg.ttd, 90, 84); ctx.drawImage(im, (BW-f.w)/2*S, (BH-f.h)/2*S, f.w*S, f.h*S); }
+  }
+  if(sg.stempel){
+    const im = await loadImg(sg.stempel);
+    if(im){ const f = fitBox(sg.stempel, 150, 60); ctx.globalAlpha = 0.82; ctx.drawImage(im, (BW-f.w)/2*S, ((BH-f.h)/2+10)*S, f.w*S, f.h*S); ctx.globalAlpha = 1; }
+  }
+  return c.toDataURL('image/png');
+}
 function signBlockHTML(label, signer){
   if(!signer){
     return `<div style="text-align:center;width:200px;"><div>${label}</div><div style="height:60px;"></div><div style="border-top:1px solid #333;padding-top:4px;">(..........................)</div></div>`;
   }
-  const BOX_H = 86;
-  let imgs = '';
-  if(signer.ttd){
-    const f = fitBox(signer.ttd, 90, 84);
-    imgs += `<img src="${signer.ttd}" style="position:absolute;left:${Math.round((200-f.w)/2)}px;top:${Math.round((BOX_H-f.h)/2)}px;width:${f.w}px;height:${f.h}px;">`;
-  }
-  if(signer.stempel){
-    const f = fitBox(signer.stempel, 150, 60);
-    imgs += `<img src="${signer.stempel}" style="position:absolute;left:${Math.round((200-f.w)/2)}px;top:${Math.round((BOX_H-f.h)/2)+10}px;width:${f.w}px;height:${f.h}px;opacity:.82;">`;
-  }
+  const pic = signer.gabung
+    ? `<img src="${signer.gabung}" width="200" height="86" style="display:block;width:200px;height:86px;">`
+    : `<div style="height:86px;"></div>`;
   return `<div style="text-align:center;width:200px;"><div>${label}</div>
-    <div style="position:relative;width:200px;height:${BOX_H}px;overflow:hidden;">${imgs}</div>
-    <div style="position:relative;z-index:2;border-top:1px solid #333;padding-top:4px;font-weight:bold;">${signer.nama?escapeHtml(signer.nama):'(..........................)'}</div>
-    ${signer.jabatan?`<div style="position:relative;z-index:2;">${escapeHtml(signer.jabatan)}</div>`:''}</div>`;
+    ${pic}
+    <div style="border-top:1px solid #333;padding-top:4px;font-weight:bold;">${signer.nama?escapeHtml(signer.nama):'(..........................)'}</div>
+    ${signer.jabatan?`<div>${escapeHtml(signer.jabatan)}</div>`:''}</div>`;
 }
 function docFooterHTML(leftLabel, rightLabel, signer){
   const right = rightLabel ? `<div style="text-align:center;width:200px;"><div>${rightLabel}</div><div style="height:60px;"></div><div style="border-top:1px solid #333;padding-top:4px;">(..........................)</div></div>` : '';
@@ -2320,12 +2334,20 @@ function buildDocumentHTML(type, record){
     <div style="text-align:center;font-size:15px;font-weight:bold;text-decoration:underline;margin-bottom:4px;">${title}</div>
     <div style="text-align:center;font-size:11px;margin-bottom:18px;">No: ${nomor} | Tanggal: ${tanggal}</div>
     ${body}
+    <div style="height:24px;"></div>
   </div>`;
 }
-function printDocument(doctype, id){
+async function printDocument(doctype, id){
   const record = findDocRecord(doctype, id);
   if(!record){ showToast('Data tidak ditemukan'); return; }
+  PRINT_SIGNER = null;
+  const sgBase = (PRINT_SIGN && state.user) ? getSigner(state.user.username) : null;
+  if(sgBase){
+    PRINT_SIGNER = {...sgBase};
+    if(sgBase.ttd || sgBase.stempel){ try{ PRINT_SIGNER.gabung = await composeSignature(sgBase); }catch(e){ PRINT_SIGNER.gabung = ''; } }
+  }
   const html = buildDocumentHTML(doctype, record);
+  PRINT_SIGNER = null;
   let fileId = id;
   if(doctype==='invoice' && record.quotationId) fileId = record.quotationId.replace('QUO','INV');
   if(doctype==='proforma') fileId = id.replace('QUO','PRO');
