@@ -2016,16 +2016,37 @@ function getSigner(username){
   return (sg && (sg.nama || sg.ttd || sg.stempel)) ? sg : null;
 }
 function activeSigner(){ return (PRINT_SIGN && state.user) ? getSigner(state.user.username) : null; }
+/* Ukuran PNG dibaca dari header (sinkron), agar penempatan gambar memakai piksel pasti — lebih andal di html2canvas */
+function pngSize(dataUrl){
+  try{
+    const b = atob(String(dataUrl).split(',')[1].slice(0,48));
+    const rd = o=>((b.charCodeAt(o)<<24)|(b.charCodeAt(o+1)<<16)|(b.charCodeAt(o+2)<<8)|b.charCodeAt(o+3))>>>0;
+    return {w:rd(16), h:rd(20)};
+  }catch(e){ return null; }
+}
+function fitBox(dataUrl, maxW, maxH){
+  const sz = pngSize(dataUrl) || {w:maxW, h:maxH};
+  const k = Math.min(maxW/sz.w, maxH/sz.h);
+  return {w:Math.max(1,Math.round(sz.w*k)), h:Math.max(1,Math.round(sz.h*k))};
+}
 function signBlockHTML(label, signer){
   if(!signer){
     return `<div style="text-align:center;width:200px;"><div>${label}</div><div style="height:60px;"></div><div style="border-top:1px solid #333;padding-top:4px;">(..........................)</div></div>`;
   }
-  const ttd = signer.ttd ? `<div style="position:absolute;left:0;right:0;top:0;display:flex;justify-content:center;"><img src="${signer.ttd}" style="max-height:84px;max-width:90px;width:auto;height:auto;"></div>` : '';
-  const stamp = signer.stempel ? `<div style="position:absolute;left:0;right:0;top:16px;display:flex;justify-content:center;"><img src="${signer.stempel}" style="max-width:150px;max-height:60px;width:auto;height:auto;opacity:.82;"></div>` : '';
+  const BOX_H = 86;
+  let imgs = '';
+  if(signer.ttd){
+    const f = fitBox(signer.ttd, 90, 84);
+    imgs += `<img src="${signer.ttd}" style="position:absolute;left:${Math.round((200-f.w)/2)}px;top:${Math.round((BOX_H-f.h)/2)}px;width:${f.w}px;height:${f.h}px;">`;
+  }
+  if(signer.stempel){
+    const f = fitBox(signer.stempel, 150, 60);
+    imgs += `<img src="${signer.stempel}" style="position:absolute;left:${Math.round((200-f.w)/2)}px;top:${Math.round((BOX_H-f.h)/2)+10}px;width:${f.w}px;height:${f.h}px;opacity:.82;">`;
+  }
   return `<div style="text-align:center;width:200px;"><div>${label}</div>
-    <div style="position:relative;height:86px;">${ttd}${stamp}</div>
-    <div style="border-top:1px solid #333;padding-top:4px;font-weight:bold;">${signer.nama?escapeHtml(signer.nama):'(..........................)'}</div>
-    ${signer.jabatan?`<div>${escapeHtml(signer.jabatan)}</div>`:''}</div>`;
+    <div style="position:relative;width:200px;height:${BOX_H}px;overflow:hidden;">${imgs}</div>
+    <div style="position:relative;z-index:2;border-top:1px solid #333;padding-top:4px;font-weight:bold;">${signer.nama?escapeHtml(signer.nama):'(..........................)'}</div>
+    ${signer.jabatan?`<div style="position:relative;z-index:2;">${escapeHtml(signer.jabatan)}</div>`:''}</div>`;
 }
 function docFooterHTML(leftLabel, rightLabel, signer){
   const right = rightLabel ? `<div style="text-align:center;width:200px;"><div>${rightLabel}</div><div style="height:60px;"></div><div style="border-top:1px solid #333;padding-top:4px;">(..........................)</div></div>` : '';
