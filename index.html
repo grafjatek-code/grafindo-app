@@ -1610,6 +1610,27 @@ function allowedQuotationStatuses(currentStatus){
   return base.includes(currentStatus) ? base : [currentStatus].filter(Boolean);
 }
 function quoItemHargaJual(it){ return calcHargaJual(it.hargaBeli, it.ongkosKirim, it.materialHandling, it.marginPersen!==undefined?it.marginPersen:state.settings.defaultMarginPercent); }
+function quoSubtotal(d){
+  return (d.items||[]).reduce((a,it)=>a+(Number(it.qty)||0)*quoItemHargaJual(it),0);
+}
+function quoPPN(d){
+  if(d.ppn==='Tidak') return 0;
+  return Math.round((quoSubtotal(d)-(Number(d.diskon)||0))*0.11);
+}
+/* Total akhir untuk dokumen pelanggan: subtotal - diskon + PPN 11% + ongkir */
+function quoGrandTotal(d){
+  return quoSubtotal(d)-(Number(d.diskon)||0)+quoPPN(d)+(Number(d.ongkir)||0);
+}
+/* Nomor Quotation: QUO-<KODE CUSTOMER>/<URUT 3 DIGIT>/<BULAN>/<TAHUN 2 DIGIT>, urut per bulan */
+function nextQuotationId(kodeCustomer, tanggal){
+  const t = (tanggal && /^\d{4}-\d{2}/.test(tanggal)) ? tanggal : todayStr();
+  const yy = t.slice(2,4), mm = t.slice(5,7);
+  const code = (String(kodeCustomer||'').toUpperCase().replace(/[^A-Z0-9-]/g,'')) || 'UMUM';
+  const re = new RegExp('/(\\d+)/'+mm+'/'+yy+'$');
+  let max = 0;
+  (state.data.quotation||[]).forEach(q=>{ const m = re.exec(q.id||''); if(m) max = Math.max(max, Number(m[1])); });
+  return `QUO-${code}/${String(max+1).padStart(3,'0')}/${mm}/${yy}`;
+}
 function quoTotal(d){
   return (d.items||[]).reduce((a,it)=>a+(Number(it.qty)||0)*quoItemHargaJual(it),0)-(Number(d.diskon)||0);
 }
@@ -1740,7 +1761,7 @@ function renderQuotationDaftar(){
     ${list.length===0?`<div class="empty-state"><div class="big">Belum ada quotation</div>${state.user.role==='Sales'?'<div class=\"small\">Buat dari Sales Tracker dengan tombol \"Jadikan Quotation\".</div>':''}</div>`:`
     <table class="ledger"><thead><tr><th>No</th><th>Tanggal</th><th>Customer</th><th class="num">Total</th><th>Status</th><th></th></tr></thead>
     <tbody>${list.map(q=>{
-      const total = quoTotal(q);
+      const total = quoGrandTotal(q);
       const custName = q.kodeCustomer ? lookupNameOnly({ref:'masterCustomer',refLabel:'namaCustomer'}, q.kodeCustomer) : (q.namaCustomerManual||'-');
       const cls = q.status==='Diterima'?'ok':(q.status==='Ditolak'?'bad':'mid');
       return `<tr><td class="mono">${q.id}</td><td class="mono">${fmtDate(q.tanggal)}</td><td>${escapeHtml(custName)}</td><td class="num">${rupiah(total)}</td><td><span class="pill ${cls}">${q.status}</span></td>
@@ -1779,7 +1800,14 @@ function renderQuotationForm(item){
       <button type="button" class="btn btn-ghost btn-sm" data-action="add-item-row" data-row-type="quotation">+ Tambah baris</button>
 
       ${diskonAccess==='hidden' ? `<input type="hidden" name="diskon" data-field="diskon" value="${d.diskon||0}">` : `<div class="field" style="margin-top:14px;"><label>Diskon (Rp)</label><input type="number" name="diskon" data-field="diskon" class="mono-input" value="${d.diskon||0}" ${diskonAccess==='view'?'disabled':''}></div>`}
-      ${showTotal ? `<div class="calc-total">Total: <b id="quoTotalVal">${rupiah(quoTotal(d))}</b></div>` : ''}
+      ${(()=>{
+        const oa = qAccess('ongkir'), pa = qAccess('ppn');
+        const ongkirHtml = oa==='hidden' ? `<input type="hidden" data-field="ongkir" value="${d.ongkir||0}">` : `<div class="field"><label>Ongkir untuk Customer (Rp)</label><input type="number" name="ongkir" data-field="ongkir" class="mono-input" value="${d.ongkir||0}" ${oa==='view'?'disabled':''}></div>`;
+        const ppnVal = d.ppn==='Tidak' ? 'Tidak' : 'Ya';
+        const ppnHtml = pa==='hidden' ? `<input type="hidden" data-field="ppn" value="${ppnVal}">` : `<div class="field"><label>Kena PPN 11%</label><select name="ppn" data-field="ppn" ${pa==='view'?'disabled':''}><option ${ppnVal==='Ya'?'selected':''}>Ya</option><option ${ppnVal==='Tidak'?'selected':''}>Tidak</option></select></div>`;
+        return ppnHtml + ongkirHtml;
+      })()}
+      ${showTotal ? `<div class="calc-total">Total: <b id="quoTotalVal">${rupiah(quoTotal(d))}</b></div><div class="calc-total">Total akhir (+PPN & ongkir): <b id="quoGrandVal">${rupiah(quoGrandTotal(d))}</b></div>` : ''}
       <div class="field"><label>Status ${d.status==='Diterima'||d.status==='Ditolak'?'(final)':''}</label><select name="status" data-field="status" ${allowedStatuses.length<=1?'disabled':''}>
         ${allowedStatuses.map(s=>`<option ${d.status===s?'selected':''}>${s}</option>`).join('')}
       </select></div>
@@ -1804,6 +1832,8 @@ const QUOTATION_FIELD_ACCESS = {
   hargaJual:        {Admin:'view', Procurement:'hidden', Penjualan:'view',   Sales:'view', Mitra:'view'},
   total:            {Admin:'view', Procurement:'hidden', Penjualan:'view',   Sales:'view', Mitra:'view'},
   diskon:           {Admin:'edit', Procurement:'hidden', Penjualan:'edit',   Sales:'view', Mitra:'view'},
+  ongkir:           {Admin:'edit', Procurement:'hidden', Penjualan:'edit',   Sales:'view', Mitra:'view'},
+  ppn:              {Admin:'edit', Procurement:'hidden', Penjualan:'edit',   Sales:'view', Mitra:'view'},
 };
 function qAccess(field){
   const role = state.user.role;
@@ -1925,20 +1955,27 @@ function docFooterHTML(leftLabel, rightLabel){
     <div style="text-align:center;width:200px;"><div>${rightLabel}</div><div style="height:60px;"></div><div style="border-top:1px solid #333;padding-top:4px;">(..........................)</div></div>
   </div>`;
 }
-function itemsTableHTML(rows, withPrice){
+function numID(n){ return Math.round(Number(n)||0).toLocaleString('id-ID'); }
+function rpCell(n, bold){
+  return `<div style="display:flex;justify-content:space-between;${bold?'font-weight:bold;':''}"><span>Rp</span><span>${numID(n)}</span></div>`;
+}
+function itemsTableHTML(rows, withPrice, foot){
   return `<table style="width:100%;border-collapse:collapse;font-size:11.5px;margin-bottom:14px;">
     <thead><tr style="background:#1E2A30;color:#fff;">
-      <th style="padding:6px 8px;text-align:left;">No</th>
+      <th style="padding:6px 8px;text-align:left;width:5%;">No</th>
       <th style="padding:6px 8px;text-align:left;">Nama Barang</th>
-      <th style="padding:6px 8px;text-align:right;">Qty</th>
-      ${withPrice?`<th style="padding:6px 8px;text-align:right;">Harga Satuan</th><th style="padding:6px 8px;text-align:right;">Total</th>`:`<th style="padding:6px 8px;text-align:left;">Keterangan</th>`}
+      <th style="padding:6px 8px;text-align:right;width:8%;">Qty</th>
+      ${withPrice?`<th style="padding:6px 8px;text-align:right;width:21%;">Harga Satuan</th><th style="padding:6px 8px;text-align:right;width:21%;">Total</th>`:`<th style="padding:6px 8px;text-align:left;">Keterangan</th>`}
     </tr></thead>
     <tbody>${rows.map((r,i)=>`<tr style="border-bottom:1px solid #ddd;">
       <td style="padding:6px 8px;">${i+1}</td>
       <td style="padding:6px 8px;">${escapeHtml(r.nama)}</td>
       <td style="padding:6px 8px;text-align:right;">${r.qty}</td>
-      ${withPrice?`<td style="padding:6px 8px;text-align:right;">${rupiah(r.harga)}</td><td style="padding:6px 8px;text-align:right;">${rupiah(r.qty*r.harga)}</td>`:`<td style="padding:6px 8px;">${r.ket||'-'}</td>`}
+      ${withPrice?`<td style="padding:6px 8px;">${rpCell(r.harga)}</td><td style="padding:6px 8px;">${rpCell(r.qty*r.harga)}</td>`:`<td style="padding:6px 8px;">${r.ket||'-'}</td>`}
     </tr>`).join('')}</tbody>
+    ${(withPrice && foot && foot.length) ? `<tfoot>${foot.map((f,i)=>`<tr>
+      <td colspan="4" style="padding:4px 8px;text-align:right;${f.bold?'font-weight:bold;':''}${i===0?'border-top:1px solid #999;':''}${f.last?'border-top:1px solid #333;font-size:12.5px;':''}">${f.label}</td>
+      <td style="padding:4px 8px;${i===0?'border-top:1px solid #999;':''}${f.last?'border-top:1px solid #333;font-size:12.5px;':''}">${rpCell(f.value, f.bold)}</td></tr>`).join('')}</tfoot>` : ''}
   </table>`;
 }
 /* ---- Template remarks per dokumen (bisa diubah Admin di menu "Pengaturan Dokumen") ---- */
@@ -2074,6 +2111,18 @@ function notesBlockHTML(kind, record){
     <ol style="margin:4px 0 0 18px;padding:0;">${lines.map(l=>`<li>${escapeHtml(l)}</li>`).join('')}</ol></div>`;
 }
 
+function footRowsFrom(sub, diskon, ppnOn, ongkir){
+  diskon = Number(diskon)||0; ongkir = Number(ongkir)||0;
+  const ppn = ppnOn ? Math.round((sub-diskon)*0.11) : 0;
+  const rows = [{label:'Sub Total', value:sub}, {label:'Diskon', value:diskon}];
+  if(ppnOn) rows.push({label:'PPN 11%', value:ppn});
+  rows.push({label:'Ongkir', value:ongkir});
+  rows.push({label:'Total', value:sub-diskon+ppn+ongkir, bold:true, last:true});
+  return rows;
+}
+function quoFootRows(record){
+  return footRowsFrom(quoSubtotal(record), record.diskon, record.ppn!=='Tidak', record.ongkir);
+}
 function buildDocumentHTML(type, record){
   let title='', nomor=record.id, tanggal=fmtDate(record.tanggal||todayStr()), body='';
   if(type==='po'){
@@ -2096,6 +2145,11 @@ function buildDocumentHTML(type, record){
       return {nama:barang?barang.namaBarang:r.kodeBarang, qty:r.qty, harga:r.hargaJual};
     });
     const total = rows.reduce((a,r)=>a+(Number(r.qty)||0)*(Number(r.harga)||0),0);
+    // Diskon, PPN 11%, dan ongkir mengikuti Quotation asal (transaksi manual tanpa quotation: tanpa PPN/diskon/ongkir)
+    const srcQuo = record.quotationId ? (state.data.quotation||[]).find(q=>q.id===record.quotationId) : null;
+    const foot = srcQuo
+      ? footRowsFrom(total, srcQuo.diskon, srcQuo.ppn!=='Tidak', srcQuo.ongkir)
+      : [{label:'Total', value:total, bold:true, last:true}];
     let statusLine;
     if(isCash){
       statusLine = `<div style="font-size:12px;margin-top:6px;"><span style="background:#e4ece2;color:#3f6b4a;padding:3px 10px;border-radius:3px;font-weight:bold;">LUNAS</span></div>`;
@@ -2106,8 +2160,7 @@ function buildDocumentHTML(type, record){
       statusLine = `<div style="font-size:11px;margin-top:6px;">Status pembayaran: ${statusRingkas}<br>Jatuh tempo: ${fmtDate(jatuhTempo.toISOString().slice(0,10))} (termin ${terminHari} hari)</div>`;
     }
     body = `<div style="margin-bottom:14px;font-size:12px;"><b>Kepada Yth:</b><br>${escapeHtml(customer?customer.namaCustomer:'-')}<br>${escapeHtml(customer?customer.alamat||'':'')}<br>${escapeHtml(customer?customer.telepon||'':'')}</div>
-    ${itemsTableHTML(rows, true)}
-    <div style="text-align:right;font-size:13px;font-weight:bold;">Total: ${rupiah(total)}</div>
+    ${itemsTableHTML(rows, true, foot)}
     ${statusLine}
     ${notesBlockHTML(isCash?'nota':'invoice', record)}
     ${docFooterHTML('Hormat kami','Diterima oleh')}`;
@@ -2126,14 +2179,13 @@ function buildDocumentHTML(type, record){
     const customer = quoCustomer(record);
     const custName = customer ? customer.namaCustomer : (record.namaCustomerManual||'-');
     const rows = (record.items||[]).map(it=>({nama:it.namaBarang, qty:it.qty, harga:quoItemHargaJual(it)}));
-    const total = quoTotal(record);
+    const total = quoGrandTotal(record);
+    const foot = quoFootRows(record);
     const party = `<div style="margin-bottom:14px;font-size:12px;"><b>Kepada Yth:</b><br>${escapeHtml(custName)}${customer?`<br>${escapeHtml(customer.alamat||'')}<br>${escapeHtml(customer.telepon||'')}`:''}</div>`;
     if(type==='quotation'){
       title = 'QUOTATION / PENAWARAN HARGA';
       body = `${party}
-      ${itemsTableHTML(rows, true)}
-      <div style="text-align:right;font-size:12px;">Diskon: ${rupiah(record.diskon||0)}</div>
-      <div style="text-align:right;font-size:13px;font-weight:bold;">Total: ${rupiah(total)}</div>
+      ${itemsTableHTML(rows, true, foot)}
       <div style="font-size:11px;margin-top:14px;">Berlaku hingga: ${fmtDate(record.validUntil)}</div>
       ${notesBlockHTML('quotation', record)}
       ${docFooterHTML('Hormat kami','Disetujui oleh')}`;
@@ -2154,9 +2206,7 @@ function buildDocumentHTML(type, record){
       }
       body = `${party}
       <div style="font-size:11px;margin-bottom:8px;">Ref. Quotation: ${escapeHtml(record.id)}</div>
-      ${itemsTableHTML(rows, true)}
-      <div style="text-align:right;font-size:12px;">Diskon: ${rupiah(record.diskon||0)}</div>
-      <div style="text-align:right;font-size:13px;font-weight:bold;">Total: ${rupiah(total)}</div>
+      ${itemsTableHTML(rows, true, foot)}
       ${payBlock}
       ${notesBlockHTML('proforma', record)}
       ${docFooterHTML('Hormat kami','Disetujui oleh')}`;
@@ -2176,6 +2226,7 @@ function printDocument(doctype, id){
   let fileId = id;
   if(doctype==='invoice' && record.quotationId) fileId = record.quotationId.replace('QUO','INV');
   if(doctype==='proforma') fileId = id.replace('QUO','PRO');
+  fileId = String(fileId).replace(/[\/\\]+/g,'-');
   const prefix = doctype==='invoice' ? (invoiceIsCash(record)?'nota':'invoice') : doctype;
   if(typeof html2pdf==='undefined'){ showToast('Pustaka PDF belum termuat. Periksa koneksi internet lalu muat ulang.'); return; }
   const opt = { margin:5, filename:`${prefix}-${fileId}.pdf`, image:{type:'jpeg',quality:0.98}, html2canvas:{scale:2}, jsPDF:{unit:'mm',format:'a4',orientation:'portrait'} };
@@ -2546,6 +2597,8 @@ document.addEventListener('click', function(e){
       kodeCustomer: getField('kodeCustomer'),
       namaCustomerManual: getField('namaCustomerManual'),
       diskon: getField('diskon', true),
+      ongkir: getField('ongkir', true),
+      ppn: getField('ppn')==='Tidak' ? 'Tidak' : 'Ya',
       status: newStatus,
       catatan: getField('catatan'),
       items,
@@ -2555,7 +2608,7 @@ document.addEventListener('click', function(e){
       state.data.quotation[existingIdx] = {...state.data.quotation[existingIdx], ...payload};
       savedRecord = state.data.quotation[existingIdx];
     } else {
-      payload.id = uid('QUO');
+      payload.id = nextQuotationId(payload.kodeCustomer, payload.tanggal);
       state.data.quotation.push(payload);
       savedRecord = payload;
     }
@@ -2633,7 +2686,7 @@ document.addEventListener('click', function(e){
     const tracker = (state.data.salesTracker||[]).find(t=>t.id===trackerId);
     if(!tracker){ showToast('Data prospek tidak ditemukan'); return; }
     const newQuo = {
-      id: uid('QUO'),
+      id: nextQuotationId(tracker.kodeCustomer, todayStr()),
       tanggal: todayStr(),
       validUntil: '',
       kodeCustomer: tracker.kodeCustomer||'',
@@ -2698,7 +2751,7 @@ document.addEventListener('input', function(e){
     }
   }
   // live update Harga Jual/Total per item & grand total pada form Quotation
-  if(e.target.closest('#itemRows') && document.getElementById('quoForm')){
+  if((e.target.closest('#itemRows') || e.target.closest('#quoForm')) && document.getElementById('quoForm')){
     const rowVal = (row, f)=>{ const fe=row.querySelector(`[data-item-field="${f}"]`); return fe?Number(fe.value)||0:0; };
     let grand = 0;
     document.querySelectorAll('#itemRows [data-item-idx]').forEach(row=>{
@@ -2716,6 +2769,13 @@ document.addEventListener('input', function(e){
       const diskonEl = document.querySelector('[data-field="diskon"]');
       const diskon = diskonEl?Number(diskonEl.value)||0:0;
       totalEl.textContent = rupiah(grand-diskon);
+    }
+    const grandEl = document.getElementById('quoGrandVal');
+    if(grandEl){
+      const gv = f=>{ const fe=document.querySelector(`[data-field="${f}"]`); return fe?fe.value:''; };
+      const base = grand-(Number(gv('diskon'))||0);
+      const ppn = gv('ppn')==='Tidak' ? 0 : Math.round(base*0.11);
+      grandEl.textContent = rupiah(base+ppn+(Number(gv('ongkir'))||0));
     }
   }
 });
