@@ -2020,10 +2020,10 @@ function signBlockHTML(label, signer){
   if(!signer){
     return `<div style="text-align:center;width:200px;"><div>${label}</div><div style="height:60px;"></div><div style="border-top:1px solid #333;padding-top:4px;">(..........................)</div></div>`;
   }
-  const stamp = signer.stempel ? `<img src="${signer.stempel}" style="position:absolute;left:8px;top:-6px;height:74px;width:auto;opacity:.9;">` : '';
-  const ttd = signer.ttd ? `<img src="${signer.ttd}" style="position:absolute;left:50%;top:4px;height:56px;width:auto;margin-left:-45px;">` : '';
+  const stamp = signer.stempel ? `<img src="${signer.stempel}" style="position:absolute;left:0;top:16px;max-width:140px;max-height:60px;width:auto;height:auto;opacity:.92;">` : '';
+  const ttd = signer.ttd ? `<img src="${signer.ttd}" style="position:absolute;left:116px;top:0;max-height:84px;max-width:70px;width:auto;height:auto;">` : '';
   return `<div style="text-align:center;width:200px;"><div>${label}</div>
-    <div style="position:relative;height:66px;">${stamp}${ttd}</div>
+    <div style="position:relative;height:86px;">${stamp}${ttd}</div>
     <div style="border-top:1px solid #333;padding-top:4px;font-weight:bold;">${signer.nama?escapeHtml(signer.nama):'(..........................)'}</div>
     ${signer.jabatan?`<div>${escapeHtml(signer.jabatan)}</div>`:''}</div>`;
 }
