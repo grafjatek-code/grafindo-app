@@ -1162,7 +1162,7 @@ function renderMitraDashboard(){
   const quotesThisMonth = quotes.filter(q=>monthKey(q.tanggal)===curMonth);
   const totalMarginBulanIni = quotesThisMonth.reduce((a,q)=>a+quoMarginBersih(q),0);
   const bagianMitraBulanIni = totalMarginBulanIni*pct/100;
-  const totalPenjualanBulanIni = quotesThisMonth.reduce((a,q)=>a+quoTotal(q),0);
+  const totalPenjualanBulanIni = quotesThisMonth.reduce((a,q)=>a+quoRevenue(q),0);
   const expenseBulanIni = (state.data.operationalExpense||[]).filter(e=>e.kodeMitra===state.user.kodeMitra && monthKey(e.tanggal)===curMonth).reduce((a,e)=>a+(Number(e.jumlah)||0),0);
   const cards = [
     `<div class="stat"><div class="label">Deal bulan ini</div><div class="value mono">${quotesThisMonth.length}</div></div>`,
@@ -1182,7 +1182,7 @@ function renderMitraDashboard(){
     <tbody>${recent.map(q=>{
       const custName = q.kodeCustomer ? lookupNameOnly({ref:'masterCustomer',refLabel:'namaCustomer'}, q.kodeCustomer) : (q.namaCustomerManual||'-');
       const margin = quoMarginBersih(q);
-      return `<tr><td class="mono">${fmtDate(q.tanggal)}</td><td>${escapeHtml(custName)}</td><td class="num">${rupiah(quoTotal(q))}</td><td class="num">${rupiah(margin)}</td><td class="num">${rupiah(margin*pct/100)}</td></tr>`;
+      return `<tr><td class="mono">${fmtDate(q.tanggal)}</td><td>${escapeHtml(custName)}</td><td class="num">${rupiah(quoRevenue(q))}</td><td class="num">${rupiah(margin)}</td><td class="num">${rupiah(margin*pct/100)}</td></tr>`;
     }).join('')}</tbody></table>`}
     </div>
     <div style="font-size:11.5px;color:var(--ink-500);margin-top:4px;">Lihat rincian lengkap di menu <b>Laporan Komisi</b>.</div>
@@ -1249,7 +1249,7 @@ function renderLaporanKomisi(){
   const rows = quotes.map(q=>{
     const custName = q.kodeCustomer ? lookupNameOnly({ref:'masterCustomer',refLabel:'namaCustomer'}, q.kodeCustomer) : (q.namaCustomerManual||'-');
     const items = (q.items||[]).map(it=>`${escapeHtml(it.namaBarang)} (${it.qty})`).join(', ');
-    const nilai = quoTotal(q);
+    const nilai = quoRevenue(q);
     const margin = quoMarginBersih(q);
     const bagian = margin*pct/100;
     totalMargin+=margin; totalBagian+=bagian;
@@ -1681,6 +1681,143 @@ function nextQuotationId(kodeCustomer, tanggal){
 function quoTotal(d){
   return (d.items||[]).reduce((a,it)=>a+(Number(it.qty)||0)*quoItemHargaJual(it),0)-(Number(d.diskon)||0);
 }
+/* ===== Persetujuan per barang (parsial / bertahap) =====
+   q.approvals = [{id:'AP1', no:1, tanggal, items:[{i:indexItem, qty}], diskon, ongkir}]
+   Quotation lama yang sudah 'Diterima' dianggap satu persetujuan penuh (approvalId kosong). */
+function quoApprovals(q){
+  if(Array.isArray(q.approvals) && q.approvals.length) return q.approvals;
+  if(q.invoiceGenerated) return [{id:'', no:1, tanggal:q.tanggal, legacy:true, diskon:Number(q.diskon)||0, ongkir:Number(q.ongkir)||0,
+    items:(q.items||[]).map((it,i)=>({i, qty:Number(it.qty)||0}))}];
+  return [];
+}
+function quoApprovedQty(q, i){
+  return quoApprovals(q).reduce((a,ap)=>a+(((ap.items||[]).find(x=>x.i===i)||{}).qty||0),0);
+}
+function quoRemainingQty(q, i){ return Math.max(0, (Number(q.items[i].qty)||0) - quoApprovedQty(q, i)); }
+function quoHasRemaining(q){ return (q.items||[]).some((it,i)=>quoRemainingQty(q,i)>0); }
+function apRows(q, ap){ return (ap.items||[]).map(x=>({it:q.items[x.i], i:x.i, qty:x.qty})).filter(r=>r.it); }
+function apSubtotal(q, ap){ return apRows(q,ap).reduce((a,r)=>a+r.qty*quoItemHargaJual(r.it),0); }
+function apFoot(q, ap){ return footRowsFrom(apSubtotal(q,ap), ap.diskon, q.ppn!=='Tidak', ap.ongkir); }
+function apGrand(q, ap){ const f = apFoot(q,ap); return f[f.length-1].value; }
+function quoRevenue(q){
+  const aps = quoApprovals(q);
+  if(q.status==='Diterima' && aps.length) return aps.reduce((a,ap)=>a+apSubtotal(q,ap)-(Number(ap.diskon)||0),0);
+  return quoTotal(q);
+}
+function quoBiayaApproved(q){
+  const aps = quoApprovals(q);
+  if(q.status==='Diterima' && aps.length){
+    return aps.reduce((a,ap)=>a+apRows(q,ap).reduce((b,r)=>b+r.qty*((Number(r.it.hargaBeli)||0)+(Number(r.it.ongkosKirim)||0)+(Number(r.it.materialHandling)||0)),0),0);
+  }
+  return quoBiayaTotal(q);
+}
+function apNoOfRecord(rec){
+  const q = rec.quotationId ? (state.data.quotation||[]).find(x=>x.id===rec.quotationId) : null;
+  if(!q) return 1;
+  const ap = quoApprovals(q).find(a=>a.id===(rec.approvalId||''));
+  return ap ? ap.no : 1;
+}
+function invNumber(rec){
+  const base = rec.quotationId ? rec.quotationId.replace('QUO','INV') : rec.id;
+  const n = apNoOfRecord(rec);
+  return n>1 ? base+'-'+n : base;
+}
+function proNumber(rec){
+  const n = rec.__ap ? rec.__ap.no : 1;
+  const base = rec.id.replace('QUO','PRO');
+  return n>1 ? base+'-'+n : base;
+}
+/* Buat persetujuan: sel=[{i,qty}] -> baris Penjualan + draft Pembelian hanya untuk barang yang disetujui */
+function createApproval(quoId, sel, diskon, ongkir, alasan){
+  const q = (state.data.quotation||[]).find(x=>x.id===quoId); if(!q) return 0;
+  const prior = quoApprovals(q).map(a=>({...a}));
+  const no = prior.length+1, apId = 'AP'+no;
+  const kodeCustomer = resolveOrCreateCustomer(q);
+  const tracker = q.salesTrackerId ? (state.data.salesTracker||[]).find(t=>t.id===q.salesTrackerId) : null;
+  const nikSales = tracker ? tracker.nikSales : '';
+  state.data.penjualan = state.data.penjualan||[];
+  state.data.pembelian = state.data.pembelian||[];
+  const pjIds=[], pbIds=[];
+  const tag = no>1 ? ' (persetujuan ke-'+no+')' : '';
+  sel.forEach(({i,qty})=>{
+    const item = q.items[i];
+    const kodeBarang = resolveOrCreateBarang(item);
+    const pj = {id:uid('PJ'), tanggal:todayStr(), kodeCustomer, kodeBarang, qty, hargaJual:quoItemHargaJual(item), nikSales,
+      status:'Belum Lunas', catatan:'Otomatis dari Quotation '+q.id+tag, quotationId:q.id, approvalId:apId};
+    state.data.penjualan.push(pj); pjIds.push(pj.id);
+    const pb = {id:uid('PB'), tanggal:todayStr(), kodeSupplier:'', kodeBarang, qty, hargaSatuan:Number(item.hargaBeli)||0, status:'Belum Lunas',
+      catatan:'Draft otomatis dari Quotation '+q.id+tag+' (referensi lokasi: '+(item.lokasi||'-')+') — lengkapi Supplier & konfirmasi harga',
+      quotationId:q.id, approvalId:apId};
+    state.data.pembelian.push(pb); pbIds.push(pb.id);
+  });
+  saveEntity('penjualan'); saveEntity('pembelian');
+  const selIdx = {}; sel.forEach(x=>{ selIdx[x.i]=true; });
+  q.items.forEach((it,i)=>{
+    if(selIdx[i]) delete it.alasanTolak;
+    else if(quoRemainingQty(q,i)>0 && alasan && alasan[i]!==undefined) it.alasanTolak = alasan[i];
+  });
+  prior.push({id:apId, no, tanggal:todayStr(), items:sel.map(x=>({i:x.i, qty:x.qty})), diskon:Number(diskon)||0, ongkir:Number(ongkir)||0, penjualanIds:pjIds, pembelianIds:pbIds});
+  q.approvals = prior;
+  q.status = 'Diterima';
+  q.invoiceGenerated = true; q.pembelianGenerated = true;
+  q.penjualanIds = (q.penjualanIds||[]).concat(pjIds);
+  q.pembelianIds = (q.pembelianIds||[]).concat(pbIds);
+  saveEntity('quotation');
+  return sel.length;
+}
+function approveDefaults(q, selSubtotal){
+  const all = quoSubtotal(q) || 1;
+  const r = Math.min(1, selSubtotal/all);
+  return {diskon: Math.round((Number(q.diskon)||0)*r), ongkir: Math.round((Number(q.ongkir)||0)*r)};
+}
+function renderApproveModal(){
+  const q = (state.data.quotation||[]).find(x=>x.id===state.modal.id);
+  if(!q) return '';
+  let selSub = 0;
+  const rows = q.items.map((it,i)=>{
+    const rem = quoRemainingQty(q,i);
+    const hj = quoItemHargaJual(it);
+    if(rem<=0) return `<tr style="color:var(--ink-500);"><td>✔</td><td>${escapeHtml(it.namaBarang)}</td><td class="num">${it.qty}</td><td colspan="2">Sudah disetujui seluruhnya</td></tr>`;
+    selSub += rem*hj;
+    return `<tr><td><input type="checkbox" class="ap-chk" data-i="${i}" checked style="width:auto;"></td>
+      <td>${escapeHtml(it.namaBarang)}${it.alasanTolak?`<div style="font-size:10.5px;color:var(--ink-500);">Alasan sebelumnya: ${escapeHtml(it.alasanTolak)}</div>`:''}</td>
+      <td class="num">${rem}</td>
+      <td><input type="number" class="ap-qty mono-input" data-i="${i}" data-hj="${hj}" data-rem="${rem}" min="1" max="${rem}" value="${rem}" style="width:78px;"></td>
+      <td><input class="ap-alasan" data-i="${i}" placeholder="Alasan bila tidak disetujui (opsional)"></td></tr>`;
+  }).join('');
+  const d = approveDefaults(q, selSub);
+  return `<div class="overlay" data-action="close-modal"><div class="modal" id="apModal" style="max-width:780px;width:96vw;" data-all="${quoSubtotal(q)}" data-q-diskon="${Number(q.diskon)||0}" data-q-ongkir="${Number(q.ongkir)||0}" data-ppn="${q.ppn==='Tidak'?0:1}">
+    <div class="modal-head"><h3>Setujui Barang — ${escapeHtml(q.id)}</h3><button class="modal-close" data-action="close-modal">✕</button></div>
+    <div class="modal-body">
+      <p style="font-size:12px;color:var(--ink-500);margin-top:0;">Centang barang yang disetujui customer dan isi jumlahnya. Hanya barang yang dicentang yang masuk ke Proforma, Invoice/Nota, Penjualan, dan draft Pembelian. Barang yang tidak dicentang tetap tercatat di Quotation (boleh diberi alasan, dan bisa disetujui belakangan).</p>
+      <div style="overflow-x:auto;"><table class="ledger"><thead><tr><th></th><th>Barang</th><th class="num">Sisa</th><th>Disetujui</th><th>Alasan</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="field-row" style="margin-top:12px;">
+        <div class="field"><label>Diskon untuk persetujuan ini (Rp)</label><input type="number" id="ap-diskon" class="mono-input" data-auto="1" value="${d.diskon}"></div>
+        <div class="field"><label>Ongkir untuk persetujuan ini (Rp)</label><input type="number" id="ap-ongkir" class="mono-input" data-auto="1" value="${d.ongkir}"></div>
+      </div>
+      <div style="font-size:11px;color:var(--ink-500);">Diskon dan ongkir terisi otomatis sebesar porsi barang yang dipilih dari total Quotation. Boleh diubah manual.</div>
+      <div class="calc-total" style="margin-top:10px;">Total disetujui (+PPN & ongkir): <b id="ap-total"></b></div>
+    </div>
+    <div class="modal-foot"><button class="btn btn-ghost" data-action="close-modal">Batal</button><button class="btn btn-primary" data-action="approve-confirm">Setujui & Buat Transaksi</button></div>
+  </div></div>`;
+}
+function apModalRecalc(manualField){
+  const root = document.getElementById('apModal'); if(!root) return;
+  let sub = 0;
+  root.querySelectorAll('.ap-qty').forEach(inp=>{
+    const i = inp.getAttribute('data-i');
+    const chk = root.querySelector('.ap-chk[data-i="'+i+'"]');
+    const rem = Number(inp.getAttribute('data-rem'))||0;
+    let v = Math.max(0, Math.min(rem, Number(inp.value)||0));
+    if(chk && chk.checked) sub += v*(Number(inp.getAttribute('data-hj'))||0);
+  });
+  const all = Number(root.getAttribute('data-all'))||1, r = Math.min(1, sub/all);
+  const dEl = document.getElementById('ap-diskon'), oEl = document.getElementById('ap-ongkir');
+  if(dEl && dEl.getAttribute('data-auto')==='1' && manualField!=='diskon') dEl.value = Math.round((Number(root.getAttribute('data-q-diskon'))||0)*r);
+  if(oEl && oEl.getAttribute('data-auto')==='1' && manualField!=='ongkir') oEl.value = Math.round((Number(root.getAttribute('data-q-ongkir'))||0)*r);
+  const f = footRowsFrom(sub, Number(dEl.value)||0, root.getAttribute('data-ppn')==='1', Number(oEl.value)||0);
+  document.getElementById('ap-total').textContent = rupiah(f[f.length-1].value);
+}
 function resolveOrCreateCustomer(quo){
   if(quo.kodeCustomer){
     const found = (state.data.masterCustomer||[]).find(c=>c.kodeCustomer===quo.kodeCustomer);
@@ -1786,7 +1923,7 @@ function quoBiayaTotal(q){
   return (q.items||[]).reduce((a,it)=>a+(Number(it.qty)||0)*((Number(it.hargaBeli)||0)+(Number(it.ongkosKirim)||0)+(Number(it.materialHandling)||0)),0);
 }
 function quoMarginBersih(q){
-  return quoTotal(q) - quoBiayaTotal(q);
+  return quoRevenue(q) - quoBiayaApproved(q);
 }
 function quotationVisibleToUser(q){
   if(state.user.role==='Sales'){
@@ -1809,12 +1946,16 @@ function renderQuotationDaftar(){
     <table class="ledger"><thead><tr><th>No</th><th>Tanggal</th><th>Customer</th><th class="num">Total</th><th>Status</th><th></th></tr></thead>
     <tbody>${list.map(q=>{
       const total = quoGrandTotal(q);
+      const aps = quoApprovals(q);
+      const canApprove = ['Admin','Sales'].includes(state.user.role) && (q.status==='Terkirim' || (q.status==='Diterima' && quoHasRemaining(q)));
+      const apTotal = aps.reduce((a,ap)=>a+apGrand(q,ap),0);
       const custName = q.kodeCustomer ? lookupNameOnly({ref:'masterCustomer',refLabel:'namaCustomer'}, q.kodeCustomer) : (q.namaCustomerManual||'-');
       const cls = q.status==='Diterima'?'ok':(q.status==='Ditolak'?'bad':'mid');
-      return `<tr><td class="mono">${q.id}</td><td class="mono">${fmtDate(q.tanggal)}</td><td>${escapeHtml(custName)}</td><td class="num">${rupiah(total)}</td><td><span class="pill ${cls}">${q.status}</span></td>
+      return `<tr><td class="mono">${q.id}</td><td class="mono">${fmtDate(q.tanggal)}</td><td>${escapeHtml(custName)}</td><td class="num">${rupiah(total)}${aps.length?`<div style="font-size:10.5px;color:var(--ink-500);">Disetujui: ${rupiah(apTotal)}</div>`:''}</td><td><span class="pill ${cls}">${q.status}${aps.length&&quoHasRemaining(q)?' (sebagian)':''}</span></td>
       <td><div class="row-actions">
         ${canPrintQuo?`<button class="icon-btn print" data-action="print-doc" data-doctype="quotation" data-id="${q.id}" title="Cetak Quotation">${icon('print')}</button>`:''}
-        ${canPrintQuo && (q.status==='Terkirim'||q.status==='Diterima')?`<button class="btn btn-ghost btn-sm" data-action="print-doc" data-doctype="proforma" data-id="${q.id}" title="Cetak Proforma Invoice">Proforma</button>`:''}
+        ${canApprove?`<button class="btn btn-primary btn-sm" data-action="open-approve" data-id="${q.id}">Setujui Barang</button>`:''}
+        ${canPrintQuo?aps.map(ap=>`<button class="btn btn-ghost btn-sm" data-action="print-doc" data-doctype="proforma" data-id="${q.id}::${ap.no}" title="Cetak Proforma Invoice">Proforma${aps.length>1?' '+ap.no:''}</button>`).join(''):''}
         ${canEditQuo?`<button class="icon-btn" data-action="edit" data-entity="quotation" data-id="${q.id}">${icon('edit')}</button>`:''}
         ${!isStaff()?`<button class="icon-btn" data-action="delete" data-entity="quotation" data-id="${q.id}">${icon('trash')}</button>`:''}
       </div></td></tr>`;
@@ -1841,10 +1982,13 @@ function renderQuotationForm(item){
       <div class="field"><label>Nama Customer (jika manual)</label><input type="text" name="namaCustomerManual" data-field="namaCustomerManual" value="${escapeHtml(d.namaCustomerManual||'')}"></div>
 
       <label style="display:block;font-size:11.5px;color:var(--ink-500);margin:14px 0 6px;">Item Barang</label>
+      ${(item && quoApprovals(item).length)?'<div style="font-size:11.5px;background:#f3e7c9;border:1px solid #d9c48f;padding:8px 10px;border-radius:3px;margin-bottom:8px;">Daftar item dikunci karena sudah ada persetujuan barang. Diskon, ongkir, dan status tidak dapat diubah lagi dari sini.</div>':''}
+      <div ${(item && quoApprovals(item).length)?'style="pointer-events:none;opacity:.55;"':''}>
       ${barangDatalistHTML()}<div id="itemRows" data-row-type="quotation">
         ${d.items.map((it,idx)=>renderQuoItemRow(it,idx)).join('')}
       </div>
       <button type="button" class="btn btn-ghost btn-sm" data-action="add-item-row" data-row-type="quotation">+ Tambah baris</button>
+      </div>
 
       ${diskonAccess==='hidden' ? `<input type="hidden" name="diskon" data-field="diskon" value="${d.diskon||0}">` : `<div class="field" style="margin-top:14px;"><label>Diskon (Rp)</label><input type="number" name="diskon" data-field="diskon" class="mono-input" value="${d.diskon||0}" ${diskonAccess==='view'?'disabled':''}></div>`}
       ${(()=>{
@@ -1951,6 +2095,7 @@ function renderQuoItemRow(it, idx){
 function renderModal(){
   if(state.modal.type==='settings') return renderSettingsModal();
   if(state.modal.type==='printOpts') return renderPrintOptsModal();
+  if(state.modal.type==='approve') return renderApproveModal();
   return renderEditModal();
 }
 function renderSettingsModal(){
@@ -2151,11 +2296,19 @@ function findDocRecord(doctype, id){
   if(doctype==='po') return lookupRow('pembelian', id);
   if(doctype==='invoice') return lookupRow('penjualan', id);
   if(doctype==='suratjalan') return lookupRow('pengiriman', id);
-  if(doctype==='quotation' || doctype==='proforma') return (state.data.quotation||[]).find(q=>q.id===id);
+  if(doctype==='quotation') return (state.data.quotation||[]).find(q=>q.id===id);
+  if(doctype==='proforma'){
+    const parts = String(id).split('::');
+    const q = (state.data.quotation||[]).find(x=>x.id===parts[0]); if(!q) return null;
+    const aps = quoApprovals(q);
+    const ap = aps.find(a=>String(a.no)===(parts[1]||'1')) || aps[0]
+      || {id:'', no:1, diskon:Number(q.diskon)||0, ongkir:Number(q.ongkir)||0, items:(q.items||[]).map((it,i)=>({i, qty:Number(it.qty)||0}))};
+    return {...q, __ap:ap};
+  }
   return null;
 }
 function invoiceSiblings(record){
-  return record.quotationId ? (state.data.penjualan||[]).filter(p=>p.quotationId===record.quotationId) : [record];
+  return record.quotationId ? (state.data.penjualan||[]).filter(p=>p.quotationId===record.quotationId && (p.approvalId||'')===(record.approvalId||'')) : [record];
 }
 function invoiceIsCash(record){ return invoiceSiblings(record).every(r=>r.status==='Lunas'); }
 /* doctype 'invoice' dicetak sebagai Nota Penjualan bila semua baris sudah Lunas */
@@ -2165,7 +2318,10 @@ function printKind(doctype, record){
 }
 /* Data isian manual disimpan di record sumber (ikut tersinkron ke Sheets) */
 function remarksHolder(kind, record){
-  if(kind==='quotation' || kind==='proforma') return {key:'quotation', rec:record};
+  if(kind==='quotation' || kind==='proforma'){
+    const real = (state.data.quotation||[]).find(q=>q.id===record.id) || record;
+    return {key:'quotation', rec:real};
+  }
   if(kind==='suratjalan') return {key:'pengiriman', rec:record};
   if(record.quotationId){
     const q = (state.data.quotation||[]).find(x=>x.id===record.quotationId);
@@ -2173,9 +2329,16 @@ function remarksHolder(kind, record){
   }
   return {key:'penjualan', rec:record};
 }
+/* kunci penyimpanan isian dokumen: persetujuan ke-2 dst. punya isian sendiri (mis. proforma_2, invoice_2) */
+function rmKey(kind, record){
+  let n = 1;
+  if(kind==='proforma') n = record.__ap ? record.__ap.no : 1;
+  else if(kind==='invoice' || kind==='nota') n = apNoOfRecord(record);
+  return n>1 ? kind+'_'+n : kind;
+}
 function getRemarks(kind, record){
   const h = remarksHolder(kind, record);
-  return (h.rec.docRemarks && h.rec.docRemarks[kind]) || {};
+  return (h.rec.docRemarks && h.rec.docRemarks[rmKey(kind, record)]) || {};
 }
 function quoCustomer(quo){ return quo.kodeCustomer ? lookupRow('masterCustomer', quo.kodeCustomer) : null; }
 function terminHariOf(customer){ return customer && Number(customer.terminPembayaranHari)>0 ? Number(customer.terminPembayaranHari) : 30; }
@@ -2256,7 +2419,7 @@ function buildDocumentHTML(type, record){
     const customer = lookupRow('masterCustomer', record.kodeCustomer);
     const isCash = invoiceIsCash(record);
     title = isCash ? 'NOTA PENJUALAN' : 'INVOICE';
-    if(record.quotationId){ nomor = record.quotationId.replace('QUO','INV'); }
+    nomor = invNumber(record);
     const rows = siblingRows.map(r=>{
       const barang = lookupRow('masterBarang', r.kodeBarang);
       return {nama:barang?barang.namaBarang:r.kodeBarang, qty:r.qty, harga:r.hargaJual};
@@ -2264,8 +2427,9 @@ function buildDocumentHTML(type, record){
     const total = rows.reduce((a,r)=>a+(Number(r.qty)||0)*(Number(r.harga)||0),0);
     // Diskon, PPN 11%, dan ongkir mengikuti Quotation asal (transaksi manual tanpa quotation: tanpa PPN/diskon/ongkir)
     const srcQuo = record.quotationId ? (state.data.quotation||[]).find(q=>q.id===record.quotationId) : null;
+    const srcAp = srcQuo ? quoApprovals(srcQuo).find(a=>a.id===(record.approvalId||'')) : null;
     const foot = srcQuo
-      ? footRowsFrom(total, srcQuo.diskon, srcQuo.ppn!=='Tidak', srcQuo.ongkir)
+      ? footRowsFrom(total, srcAp?srcAp.diskon:srcQuo.diskon, srcQuo.ppn!=='Tidak', srcAp?srcAp.ongkir:srcQuo.ongkir)
       : [{label:'Total', value:total, bold:true, last:true}];
     let statusLine;
     if(isCash){
@@ -2309,21 +2473,25 @@ function buildDocumentHTML(type, record){
     } else {
       const rm = getRemarks('proforma', record);
       const tipe = proformaTipe(rm);
+      const pap = record.__ap;
+      const prows = apRows(record, pap).map(r=>({nama:r.it.namaBarang, qty:r.qty, harga:quoItemHargaJual(r.it), lok:r.it.lokasi||'', stok:r.it.stok||''}));
+      const pfoot = apFoot(record, pap);
+      const ptotal = pfoot[pfoot.length-1].value;
       title = 'PROFORMA INVOICE';
-      nomor = record.id.replace('QUO','PRO');
+      nomor = proNumber(record);
       tanggal = fmtDate(rm.tanggal || todayStr());
       let payBlock;
       if(tipe==='Lunas'){
-        payBlock = `<div style="text-align:right;font-size:13px;font-weight:bold;margin-top:6px;">Total yang harus dibayar (Lunas): ${rupiah(total)}</div>`;
+        payBlock = `<div style="text-align:right;font-size:13px;font-weight:bold;margin-top:6px;">Total yang harus dibayar (Lunas): ${rupiah(ptotal)}</div>`;
       } else {
         const pct = tipe==='DP 30%' ? 30 : 50;
-        const dp = Math.round(total*pct/100);
+        const dp = Math.round(ptotal*pct/100);
         payBlock = `<div style="text-align:right;font-size:13px;font-weight:bold;margin-top:6px;">${tipe} yang harus dibayar: ${rupiah(dp)}</div>
-        <div style="text-align:right;font-size:12px;">Sisa pelunasan: ${rupiah(total-dp)}</div>`;
+        <div style="text-align:right;font-size:12px;">Sisa pelunasan: ${rupiah(ptotal-dp)}</div>`;
       }
       body = `${party}
       <div style="font-size:11px;margin-bottom:8px;">Ref. Quotation: ${escapeHtml(record.id)}</div>
-      ${itemsTableHTML(rows, true, foot)}
+      ${itemsTableHTML(prows, true, pfoot)}
       ${payBlock}
       ${notesBlockHTML('proforma', record)}
       ${docFooterHTML('Hormat kami', null, activeSigner())}`;
@@ -2349,8 +2517,8 @@ async function printDocument(doctype, id){
   const html = buildDocumentHTML(doctype, record);
   PRINT_SIGNER = null;
   let fileId = id;
-  if(doctype==='invoice' && record.quotationId) fileId = record.quotationId.replace('QUO','INV');
-  if(doctype==='proforma') fileId = id.replace('QUO','PRO');
+  if(doctype==='invoice') fileId = invNumber(record);
+  if(doctype==='proforma') fileId = proNumber(record);
   fileId = String(fileId).replace(/[\/\\]+/g,'-');
   const prefix = doctype==='invoice' ? (invoiceIsCash(record)?'nota':'invoice') : doctype;
   if(typeof html2pdf==='undefined'){ showToast('Pustaka PDF belum termuat. Periksa koneksi internet lalu muat ulang.'); return; }
@@ -2512,6 +2680,38 @@ document.addEventListener('click', function(e){
   }
   if(action==='close-modal'){ if(el.classList.contains('overlay') && e.target!==el) return; state.modal=null; render(); return; }
 
+  if(action==='open-approve'){
+    state.modal = {type:'approve', id:el.getAttribute('data-id')};
+    render();
+    setTimeout(()=>apModalRecalc(), 0);
+    return;
+  }
+  if(action==='approve-confirm'){
+    const m = state.modal; if(!m || m.type!=='approve') return;
+    const q = (state.data.quotation||[]).find(x=>x.id===m.id); if(!q) return;
+    const sel = [], alasan = {};
+    for(let i=0;i<q.items.length;i++){
+      const chk = document.querySelector('.ap-chk[data-i="'+i+'"]');
+      if(!chk) continue;
+      const rem = quoRemainingQty(q,i);
+      if(chk.checked){
+        const qty = Math.min(rem, Math.floor(Number(document.querySelector('.ap-qty[data-i="'+i+'"]').value)||0));
+        if(qty>0) sel.push({i, qty});
+        else alasan[i] = (document.querySelector('.ap-alasan[data-i="'+i+'"]').value||'').trim();
+      } else {
+        alasan[i] = (document.querySelector('.ap-alasan[data-i="'+i+'"]').value||'').trim();
+      }
+    }
+    if(sel.length===0){ showToast('Pilih minimal satu barang yang disetujui'); return; }
+    const belum = sel.find(x=>(Number(q.items[x.i].hargaBeli)||0)<=0);
+    if(belum){ showToast('Barang "'+q.items[belum.i].namaBarang+'" belum ada Harga Beli dari Procurement'); return; }
+    const diskon = Number(document.getElementById('ap-diskon').value)||0;
+    const ongkir = Number(document.getElementById('ap-ongkir').value)||0;
+    const n = createApproval(q.id, sel, diskon, ongkir, alasan);
+    state.modal = null; render();
+    showToast(n+' barang disetujui — Penjualan & draft Pembelian dibuat otomatis');
+    return;
+  }
   if(action==='print-doc'){
     const dt = el.getAttribute('data-doctype'), did = el.getAttribute('data-id');
     if(dt==='po'){ printDocument(dt, did); return; }
@@ -2535,7 +2735,7 @@ document.addEventListener('click', function(e){
     PRINT_SIGN = ttdBox ? ttdBox.checked : true;
     const h = remarksHolder(kind, rec);
     h.rec.docRemarks = h.rec.docRemarks || {};
-    h.rec.docRemarks[kind] = data;
+    h.rec.docRemarks[rmKey(kind, rec)] = data;
     saveEntity(h.key);
     state.modal = null;
     render();
@@ -2725,14 +2925,14 @@ document.addEventListener('click', function(e){
       showToast('Anda tidak berwenang mengubah status ke '+newStatus);
       return;
     }
-    // Validasi: tidak boleh "Diterima" kalau masih ada item belum ada referensi harga
-    if(newStatus==='Diterima'){
-      const belumLengkap = items.some(it=>(Number(it.hargaBeli)||0)<=0);
-      if(belumLengkap){
-        showToast('Tidak bisa set "Diterima" — masih ada item yang belum ada Harga Beli dari Procurement');
-        return;
-      }
+    const exQ = existingIdx>-1 ? state.data.quotation[existingIdx] : null;
+    const hasAp = !!exQ && quoApprovals(exQ).length>0;
+    if(hasAp && newStatus!=='Diterima'){
+      showToast('Sudah ada persetujuan barang — status tidak dapat diubah lagi');
+      return;
     }
+    // "Diterima" ditetapkan lewat tombol "Setujui Barang" (per barang), bukan lewat pilihan status
+    const openApprove = (newStatus==='Diterima' && !hasAp);
 
     const payload = {
       tanggal: getField('tanggal'),
@@ -2742,10 +2942,11 @@ document.addEventListener('click', function(e){
       diskon: getField('diskon', true),
       ongkir: getField('ongkir', true),
       ppn: getField('ppn')==='Tidak' ? 'Tidak' : 'Ya',
-      status: newStatus,
+      status: openApprove ? (oldStatus && oldStatus!=='Diterima' ? oldStatus : 'Terkirim') : newStatus,
       catatan: getField('catatan'),
-      items,
+      items: hasAp ? exQ.items : items,
     };
+    if(hasAp){ payload.diskon = exQ.diskon; payload.ongkir = exQ.ongkir; payload.ppn = exQ.ppn; }
     let savedRecord;
     if(existingIdx>-1){
       state.data.quotation[existingIdx] = {...state.data.quotation[existingIdx], ...payload};
@@ -2759,18 +2960,12 @@ document.addEventListener('click', function(e){
     state._editingQuotation = null;
     state.view='quotation.daftar';
 
-    if(newStatus==='Diterima' && oldStatus!=='Diterima'){
-      let msgParts = [];
-      if(!alreadyInvoiced){
-        const count = generateInvoiceFromQuotation(savedRecord);
-        msgParts.push(`${count} transaksi Penjualan`);
-      }
-      if(!alreadyPurchased){
-        const countBeli = generatePurchaseDraftFromQuotation(savedRecord);
-        msgParts.push(`${countBeli} draft Pembelian`);
-      }
+    if(openApprove){
       render();
-      showToast(msgParts.length ? `Quotation diterima — ${msgParts.join(' & ')} dibuat otomatis` : 'Quotation tersimpan');
+      state.modal = {type:'approve', id:savedRecord.id};
+      render();
+      setTimeout(()=>apModalRecalc(), 0);
+      showToast('Pilih barang yang disetujui customer');
     } else {
       render();
       showToast('Quotation tersimpan');
@@ -2856,6 +3051,15 @@ document.addEventListener('click', function(e){
 });
 
 
+function apModalEvent(e){
+  const t = e.target;
+  if(!t || !t.closest || !t.closest('#apModal')) return;
+  if(t.id==='ap-diskon'){ t.removeAttribute('data-auto'); apModalRecalc('diskon'); return; }
+  if(t.id==='ap-ongkir'){ t.removeAttribute('data-auto'); apModalRecalc('ongkir'); return; }
+  if(t.classList.contains('ap-chk') || t.classList.contains('ap-qty')) apModalRecalc();
+}
+document.addEventListener('input', apModalEvent);
+document.addEventListener('change', apModalEvent);
 document.addEventListener('change', function(e){
   const fi = e.target;
   if(fi && fi.id && (fi.id==='sg-ttd-file' || fi.id==='sg-stempel-file') && fi.files && fi.files[0]){
