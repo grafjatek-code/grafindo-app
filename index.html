@@ -1717,16 +1717,21 @@ function penjualanNama(pj){
   const b = lookupRow('masterBarang', pj.kodeBarang);
   if(b && b.namaBarang) return b.namaBarang;
   if(pj.namaBarang) return pj.namaBarang;
-  const q = pj.quotationId ? (state.data.quotation||[]).find(x=>x.id===pj.quotationId) : null;
+  let qid = pj.quotationId;
+  if(!qid){ const m = /(QUO-[^\s()]+)/.exec(pj.catatan||''); if(m) qid = m[1]; }
+  const q = qid ? (state.data.quotation||[]).find(x=>x.id===qid) : null;
   if(q){
     for(const ap of (q.approvals||[])){
       const k = (ap.penjualanIds||[]).indexOf(pj.id);
       if(k>-1 && ap.items[k] && q.items[ap.items[k].i]) return q.items[ap.items[k].i].namaBarang||'';
     }
     const k2 = (q.penjualanIds||[]).indexOf(pj.id);
-    if(k2>-1 && q.items[k2]) return q.items[k2].namaBarang||'';
+    if(k2>-1 && q.items[k2] && q.items[k2].namaBarang) return q.items[k2].namaBarang;
+    const hit = (q.items||[]).find(it=>Number(quoItemHargaJual(it))===Number(pj.hargaJual) && it.namaBarang);
+    if(hit) return hit.namaBarang;
+    if((q.items||[]).length===1 && q.items[0].namaBarang) return q.items[0].namaBarang;
   }
-  return pj.kodeBarang||'';
+  return pj.kodeBarang || pj.catatan || '-';
 }
 function apNoOfRecord(rec){
   const q = rec.quotationId ? (state.data.quotation||[]).find(x=>x.id===rec.quotationId) : null;
@@ -1735,9 +1740,19 @@ function apNoOfRecord(rec){
   return ap ? ap.no : 1;
 }
 function invNumber(rec){
-  const base = rec.quotationId ? rec.quotationId.replace('QUO','INV') : rec.id;
+  let qid = rec.quotationId;
+  if(!qid){ const m = /(QUO-[^\s()]+)/.exec(rec.catatan||''); if(m) qid = m[1]; }
+  const base = qid ? qid.replace('QUO','INV') : rec.id;
   const n = apNoOfRecord(rec);
   return n>1 ? base+'-'+n : base;
+}
+function sjNumber(rec){
+  const pj = lookupRow('penjualan', rec.idPenjualan);
+  if(!pj) return rec.id;
+  const base = 'SJ-'+invNumber(pj);
+  const sibs = (state.data.pengiriman||[]).filter(x=>{ const p=lookupRow('penjualan',x.idPenjualan); return p && invNumber(p)===invNumber(pj); });
+  if(sibs.length<2) return base;
+  return base+'-'+(sibs.findIndex(x=>x.id===rec.id)+1);
 }
 function proNumber(rec){
   const n = rec.__ap ? rec.__ap.no : 1;
@@ -2225,7 +2240,7 @@ function signBlockHTML(label, signer){
     ${signer.jabatan?`<div>${escapeHtml(signer.jabatan)}</div>`:''}</div>`;
 }
 function docFooterHTML(leftLabel, rightLabel, signer){
-  const right = rightLabel ? `<div style="text-align:center;width:200px;"><div>${rightLabel}</div><div style="height:60px;"></div><div style="border-top:1px solid #333;padding-top:4px;">(..........................)</div></div>` : '';
+  const right = rightLabel ? `<div style="text-align:center;width:200px;"><div>${rightLabel}</div><div style="height:86px;"></div><div style="border-top:1px solid #333;padding-top:4px;font-weight:bold;">(..........................)</div><div>&nbsp;</div></div>` : '';
   return `<div style="display:flex;justify-content:space-between;margin-top:40px;font-size:11px;">
     ${signBlockHTML(leftLabel, signer||null)}${right}
   </div>`;
@@ -2465,6 +2480,7 @@ function buildDocumentHTML(type, record){
     const penjualan = lookupRow('penjualan', record.idPenjualan);
     const customer = penjualan ? lookupRow('masterCustomer', penjualan.kodeCustomer) : null;
     title = 'SURAT JALAN';
+    nomor = sjNumber(record);
     const dots = '..............................';
     const infoRow = (lbl, val)=>`<tr><td style="padding:1px 0;width:90px;">${lbl}</td><td style="padding:1px 0;width:10px;">:</td><td style="padding:1px 0;">${val?escapeHtml(val):dots}</td></tr>`;
     body = `<div style="margin-bottom:14px;font-size:12px;"><b>Dikirim kepada:</b><br>${escapeHtml(customer?customer.namaCustomer:'-')}<br>${escapeHtml(record.tujuanAlamat||(customer?customer.alamat:'')||'')}</div>
@@ -2475,7 +2491,7 @@ function buildDocumentHTML(type, record){
       <tr><td style="padding:1px 0;width:90px;">Tanggal Kirim</td><td style="padding:1px 0;width:10px;">:</td><td style="padding:1px 0;">${fmtDate(record.tanggalKirim)} &nbsp;|&nbsp; Status: ${escapeHtml(record.statusPengiriman||'-')}</td></tr>
     </table>
     ${notesBlockHTML('suratjalan', record)}
-    ${docFooterHTML('Dikirim oleh','Diterima oleh')}`;
+    ${docFooterHTML('Dikirim oleh','Diterima oleh', activeSigner())}`;
   } else if(type==='quotation' || type==='proforma'){
     const customer = quoCustomer(record);
     const custName = customer ? customer.namaCustomer : (record.namaCustomerManual||'-');
@@ -2539,6 +2555,7 @@ async function printDocument(doctype, id){
   let fileId = id;
   if(doctype==='invoice') fileId = invNumber(record);
   if(doctype==='proforma') fileId = proNumber(record);
+  if(doctype==='suratjalan') fileId = sjNumber(record);
   fileId = String(fileId).replace(/[\/\\]+/g,'-');
   const prefix = doctype==='invoice' ? (invoiceIsCash(record)?'nota':'invoice') : doctype;
   if(typeof html2pdf==='undefined'){ showToast('Pustaka PDF belum termuat. Periksa koneksi internet lalu muat ulang.'); return; }
@@ -2575,7 +2592,7 @@ function renderPrintOptsModal(){
     const alamat = rm.alamatKirim!==undefined ? rm.alamatKirim : (cust?cust.alamat||'':'');
     fields += `<div class="field"><label>Alamat kirim (kosongkan bila tidak perlu)</label><textarea id="pf-alamat" rows="2">${escapeHtml(alamat)}</textarea></div>`;
   }
-  const sgn = (kind!=='suratjalan') ? getSigner(state.user.username) : null;
+  const sgn = getSigner(state.user.username);
   if(sgn && (sgn.ttd || sgn.stempel || sgn.nama)){
     fields += `<div class="field"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="pf-ttd" checked style="width:auto;"> Sertakan tanda tangan & stempel${sgn.nama?' ('+escapeHtml(sgn.nama)+')':''}</label></div>`;
   }
