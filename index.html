@@ -1711,6 +1711,23 @@ function quoBiayaApproved(q){
   }
   return quoBiayaTotal(q);
 }
+/* Nama barang untuk baris Penjualan: Master Barang -> salinan nama di baris -> data Quotation asal */
+function penjualanNama(pj){
+  if(!pj) return '';
+  const b = lookupRow('masterBarang', pj.kodeBarang);
+  if(b && b.namaBarang) return b.namaBarang;
+  if(pj.namaBarang) return pj.namaBarang;
+  const q = pj.quotationId ? (state.data.quotation||[]).find(x=>x.id===pj.quotationId) : null;
+  if(q){
+    for(const ap of (q.approvals||[])){
+      const k = (ap.penjualanIds||[]).indexOf(pj.id);
+      if(k>-1 && ap.items[k] && q.items[ap.items[k].i]) return q.items[ap.items[k].i].namaBarang||'';
+    }
+    const k2 = (q.penjualanIds||[]).indexOf(pj.id);
+    if(k2>-1 && q.items[k2]) return q.items[k2].namaBarang||'';
+  }
+  return pj.kodeBarang||'';
+}
 function apNoOfRecord(rec){
   const q = rec.quotationId ? (state.data.quotation||[]).find(x=>x.id===rec.quotationId) : null;
   if(!q) return 1;
@@ -1742,10 +1759,10 @@ function createApproval(quoId, sel, diskon, ongkir, alasan){
   sel.forEach(({i,qty})=>{
     const item = q.items[i];
     const kodeBarang = resolveOrCreateBarang(item);
-    const pj = {id:uid('PJ'), tanggal:todayStr(), kodeCustomer, kodeBarang, qty, hargaJual:quoItemHargaJual(item), nikSales,
+    const pj = {id:uid('PJ'), tanggal:todayStr(), kodeCustomer, kodeBarang, namaBarang:item.namaBarang, qty, hargaJual:quoItemHargaJual(item), nikSales,
       status:'Belum Lunas', catatan:'Otomatis dari Quotation '+q.id+tag, quotationId:q.id, approvalId:apId};
     state.data.penjualan.push(pj); pjIds.push(pj.id);
-    const pb = {id:uid('PB'), tanggal:todayStr(), kodeSupplier:'', kodeBarang, qty, hargaSatuan:Number(item.hargaBeli)||0, status:'Belum Lunas',
+    const pb = {id:uid('PB'), tanggal:todayStr(), kodeSupplier:'', kodeBarang, namaBarang:item.namaBarang, qty, hargaSatuan:Number(item.hargaBeli)||0, status:'Belum Lunas',
       catatan:'Draft otomatis dari Quotation '+q.id+tag+' (referensi lokasi: '+(item.lokasi||'-')+') — lengkapi Supplier & konfirmasi harga',
       quotationId:q.id, approvalId:apId};
     state.data.pembelian.push(pb); pbIds.push(pb.id);
@@ -2421,8 +2438,7 @@ function buildDocumentHTML(type, record){
     title = isCash ? 'NOTA PENJUALAN' : 'INVOICE';
     nomor = invNumber(record);
     const rows = siblingRows.map(r=>{
-      const barang = lookupRow('masterBarang', r.kodeBarang);
-      return {nama:barang?barang.namaBarang:r.kodeBarang, qty:r.qty, harga:r.hargaJual};
+      return {nama:penjualanNama(r), qty:r.qty, harga:r.hargaJual};
     });
     const total = rows.reduce((a,r)=>a+(Number(r.qty)||0)*(Number(r.harga)||0),0);
     // Diskon, PPN 11%, dan ongkir mengikuti Quotation asal (transaksi manual tanpa quotation: tanpa PPN/diskon/ongkir)
@@ -2448,12 +2464,16 @@ function buildDocumentHTML(type, record){
   } else if(type==='suratjalan'){
     const penjualan = lookupRow('penjualan', record.idPenjualan);
     const customer = penjualan ? lookupRow('masterCustomer', penjualan.kodeCustomer) : null;
-    const barang = penjualan ? lookupRow('masterBarang', penjualan.kodeBarang) : null;
     title = 'SURAT JALAN';
+    const dots = '..............................';
+    const infoRow = (lbl, val)=>`<tr><td style="padding:1px 0;width:90px;">${lbl}</td><td style="padding:1px 0;width:10px;">:</td><td style="padding:1px 0;">${val?escapeHtml(val):dots}</td></tr>`;
     body = `<div style="margin-bottom:14px;font-size:12px;"><b>Dikirim kepada:</b><br>${escapeHtml(customer?customer.namaCustomer:'-')}<br>${escapeHtml(record.tujuanAlamat||(customer?customer.alamat:'')||'')}</div>
-    ${itemsTableHTML([{nama:barang?barang.namaBarang:'-', qty:penjualan?penjualan.qty:'-', ket:record.catatan||'-'}], false)}
-    <div style="font-size:11px;">Ekspedisi: ${escapeHtml(record.ekspedisi||'-')} | No. Resi: ${escapeHtml(record.noResi||'-')}<br>
-    Tanggal Kirim: ${fmtDate(record.tanggalKirim)} | Status: ${record.statusPengiriman}</div>
+    ${itemsTableHTML([{nama:penjualan?penjualanNama(penjualan):'-', qty:penjualan?penjualan.qty:'-', ket:record.catatan||'-'}], false)}
+    <table style="font-size:11px;border-collapse:collapse;margin-top:6px;">
+      ${infoRow('Ekspedisi', record.ekspedisi)}
+      ${infoRow('No. Resi', record.noResi)}
+      <tr><td style="padding:1px 0;width:90px;">Tanggal Kirim</td><td style="padding:1px 0;width:10px;">:</td><td style="padding:1px 0;">${fmtDate(record.tanggalKirim)} &nbsp;|&nbsp; Status: ${escapeHtml(record.statusPengiriman||'-')}</td></tr>
+    </table>
     ${notesBlockHTML('suratjalan', record)}
     ${docFooterHTML('Dikirim oleh','Diterima oleh')}`;
   } else if(type==='quotation' || type==='proforma'){
