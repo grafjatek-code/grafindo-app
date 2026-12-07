@@ -1742,7 +1742,7 @@ function apNoOfRecord(rec){
 function invNumber(rec){
   let qid = rec.quotationId;
   if(!qid){ const m = /(QUO-[^\s()]+)/.exec(rec.catatan||''); if(m) qid = m[1]; }
-  const base = qid ? qid.replace('QUO','INV') : rec.id;
+  const base = qid ? qid.replace('QUO', invoiceIsCash(rec)?'NOT':'INV') : rec.id;
   const n = apNoOfRecord(rec);
   return n>1 ? base+'-'+n : base;
 }
@@ -2342,6 +2342,10 @@ function findDocRecord(doctype, id){
 function invoiceSiblings(record){
   return record.quotationId ? (state.data.penjualan||[]).filter(p=>p.quotationId===record.quotationId && (p.approvalId||'')===(record.approvalId||'')) : [record];
 }
+function docTanggal(record){
+  const rm = getRemarks(printKind('invoice', record), record) || {};
+  return rm.tanggal || record.tanggal || todayStr();
+}
 function invoiceIsCash(record){ return invoiceSiblings(record).every(r=>r.status==='Lunas'); }
 /* doctype 'invoice' dicetak sebagai Nota Penjualan bila semua baris sudah Lunas */
 function printKind(doctype, record){
@@ -2452,6 +2456,7 @@ function buildDocumentHTML(type, record){
     const isCash = invoiceIsCash(record);
     title = isCash ? 'NOTA PENJUALAN' : 'INVOICE';
     nomor = invNumber(record);
+    tanggal = fmtDate(docTanggal(record));
     const rows = siblingRows.map(r=>{
       return {nama:penjualanNama(r), qty:r.qty, harga:r.hargaJual};
     });
@@ -2467,7 +2472,7 @@ function buildDocumentHTML(type, record){
       statusLine = `<div style="font-size:12px;margin-top:6px;"><span style="background:#e4ece2;color:#3f6b4a;padding:3px 10px;border-radius:3px;font-weight:bold;">LUNAS</span></div>`;
     } else {
       const terminHari = terminHariOf(customer);
-      const jatuhTempo = new Date(new Date(record.tanggal).getTime() + terminHari*24*3600*1000);
+      const jatuhTempo = new Date(new Date(docTanggal(record)).getTime() + terminHari*24*3600*1000);
       const statusRingkas = siblingRows.length>1 ? siblingRows.map(r=>r.status).join(', ') : record.status;
       statusLine = `<div style="font-size:11px;margin-top:6px;">Status pembayaran: ${statusRingkas}<br>Jatuh tempo: ${fmtDate(jatuhTempo.toISOString().slice(0,10))} (termin ${terminHari} hari)</div>`;
     }
@@ -2545,8 +2550,10 @@ async function printDocument(doctype, id){
   const record = findDocRecord(doctype, id);
   if(!record){ showToast('Data tidak ditemukan'); return; }
   PRINT_SIGNER = null;
-  const sgBase = (PRINT_SIGN && state.user) ? getSigner(state.user.username) : null;
+  let sgBase = (PRINT_SIGN && state.user) ? getSigner(state.user.username) : null;
   if(sgBase){
+    const noStamp = doctype==='invoice';   // Invoice & Nota: hanya tanda tangan, stempel basah manual
+    if(noStamp) sgBase = {...sgBase, stempel:''};
     PRINT_SIGNER = {...sgBase};
     if(sgBase.ttd || sgBase.stempel){ try{ PRINT_SIGNER.gabung = await composeSignature(sgBase); }catch(e){ PRINT_SIGNER.gabung = ''; } }
   }
@@ -2587,6 +2594,9 @@ function renderPrintOptsModal(){
     const tipe = proformaTipe(rm);
     fields += `<div class="field"><label>Pembayaran Proforma</label><select id="pf-tipe">${PROFORMA_TIPE.map(t=>`<option value="${t}" ${t===tipe?'selected':''}>${t}</option>`).join('')}</select></div>`;
   }
+  if(kind==='invoice' || kind==='nota'){
+    fields += `<div class="field"><label>Tanggal ${kind==='nota'?'Nota':'Invoice'}</label><input type="date" id="pf-tanggal" value="${escapeHtml(rm.tanggal || rec.tanggal || todayStr())}"></div>`;
+  }
   if(kind==='proforma' || kind==='invoice'){
     const cust = kind==='proforma' ? quoCustomer(rec) : lookupRow('masterCustomer', rec.kodeCustomer);
     const alamat = rm.alamatKirim!==undefined ? rm.alamatKirim : (cust?cust.alamat||'':'');
@@ -2594,7 +2604,7 @@ function renderPrintOptsModal(){
   }
   const sgn = getSigner(state.user.username);
   if(sgn && (sgn.ttd || sgn.stempel || sgn.nama)){
-    fields += `<div class="field"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="pf-ttd" checked style="width:auto;"> Sertakan tanda tangan & stempel${sgn.nama?' ('+escapeHtml(sgn.nama)+')':''}</label></div>`;
+    fields += `<div class="field"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="pf-ttd" checked style="width:auto;"> Sertakan tanda tangan${(kind==='invoice'||kind==='nota')?' (tanpa stempel — stempel basah)':' & stempel'}${sgn.nama?' ('+escapeHtml(sgn.nama)+')':''}</label></div>`;
   }
   let manualHtml = '';
   for(let i=0;i<MANUAL_COUNT[kind];i++){
@@ -2767,6 +2777,7 @@ document.addEventListener('click', function(e){
     if(kind==='quotation'){ data.pembayaran = val('pf-pembayaran')||'Cash'; data.franco = val('pf-franco'); }
     if(kind==='proforma'){ data.tipe = val('pf-tipe')||'Lunas'; data.alamatKirim = val('pf-alamat'); data.tanggal = old.tanggal || todayStr(); }
     if(kind==='invoice'){ data.alamatKirim = val('pf-alamat'); }
+    if(kind==='invoice' || kind==='nota'){ data.tanggal = val('pf-tanggal') || old.tanggal || ''; }
     data.manual = []; for(let i=0;i<MANUAL_COUNT[kind];i++) data.manual.push(val('pf-manual-'+i));
     const ttdBox = document.getElementById('pf-ttd');
     PRINT_SIGN = ttdBox ? ttdBox.checked : true;
