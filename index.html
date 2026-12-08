@@ -2342,6 +2342,15 @@ function findDocRecord(doctype, id){
 function invoiceSiblings(record){
   return record.quotationId ? (state.data.penjualan||[]).filter(p=>p.quotationId===record.quotationId && (p.approvalId||'')===(record.approvalId||'')) : [record];
 }
+/* Persetujuan (approval) sumber sebuah Invoice/Nota/Proforma — tempat Ongkir disimpan */
+function apTarget(kind, rec){
+  const q = kind==='proforma' ? (state.data.quotation||[]).find(x=>x.id===rec.id)
+          : (rec.quotationId ? (state.data.quotation||[]).find(x=>x.id===rec.quotationId) : null);
+  if(!q) return null;
+  const apId = kind==='proforma' ? (rec.__ap?rec.__ap.id:'') : (rec.approvalId||'');
+  const ap = quoApprovals(q).find(a=>a.id===apId);
+  return ap ? {q, ap} : null;
+}
 function docTanggal(record){
   const rm = getRemarks(printKind('invoice', record), record) || {};
   return rm.tanggal || record.tanggal || todayStr();
@@ -2594,6 +2603,10 @@ function renderPrintOptsModal(){
     const tipe = proformaTipe(rm);
     fields += `<div class="field"><label>Pembayaran Proforma</label><select id="pf-tipe">${PROFORMA_TIPE.map(t=>`<option value="${t}" ${t===tipe?'selected':''}>${t}</option>`).join('')}</select></div>`;
   }
+  if(kind==='invoice' || kind==='nota' || kind==='proforma'){
+    const t = apTarget(kind, rec);
+    if(t) fields += `<div class="field"><label>Ongkir (Rp) — untuk barang yang disetujui</label><input type="number" id="pf-ongkir" min="0" value="${Number(t.ap.ongkir)||0}"><div style="font-size:11px;color:var(--ink-500);margin-top:2px;">Berlaku untuk Proforma, Invoice, dan Nota dari persetujuan yang sama.</div></div>`;
+  }
   if(kind==='invoice' || kind==='nota'){
     fields += `<div class="field"><label>Tanggal ${kind==='nota'?'Nota':'Invoice'}</label><input type="date" id="pf-tanggal" value="${escapeHtml(rm.tanggal || rec.tanggal || todayStr())}"></div>`;
   }
@@ -2779,6 +2792,15 @@ document.addEventListener('click', function(e){
     if(kind==='invoice'){ data.alamatKirim = val('pf-alamat'); }
     if(kind==='invoice' || kind==='nota'){ data.tanggal = val('pf-tanggal') || old.tanggal || ''; }
     data.manual = []; for(let i=0;i<MANUAL_COUNT[kind];i++) data.manual.push(val('pf-manual-'+i));
+    const ongEl = document.getElementById('pf-ongkir');
+    if(ongEl){
+      const t = apTarget(kind, rec);
+      if(t){
+        const v = Math.max(0, Number(ongEl.value)||0);
+        if(t.ap.legacy) t.q.ongkir = v; else t.ap.ongkir = v;
+        saveEntity('quotation');
+      }
+    }
     const ttdBox = document.getElementById('pf-ttd');
     PRINT_SIGN = ttdBox ? ttdBox.checked : true;
     const h = remarksHolder(kind, rec);
