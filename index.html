@@ -1760,7 +1760,7 @@ function proNumber(rec){
   return n>1 ? base+'-'+n : base;
 }
 /* Buat persetujuan: sel=[{i,qty}] -> baris Penjualan + draft Pembelian hanya untuk barang yang disetujui */
-function createApproval(quoId, sel, diskon, ongkir, alasan){
+function createApproval(quoId, sel, diskon, ongkir, alasan, noPO){
   const q = (state.data.quotation||[]).find(x=>x.id===quoId); if(!q) return 0;
   const prior = quoApprovals(q).map(a=>({...a}));
   const no = prior.length+1, apId = 'AP'+no;
@@ -1788,7 +1788,7 @@ function createApproval(quoId, sel, diskon, ongkir, alasan){
     if(selIdx[i]) delete it.alasanTolak;
     else if(quoRemainingQty(q,i)>0 && alasan && alasan[i]!==undefined) it.alasanTolak = alasan[i];
   });
-  prior.push({id:apId, no, tanggal:todayStr(), items:sel.map(x=>({i:x.i, qty:x.qty})), diskon:Number(diskon)||0, ongkir:Number(ongkir)||0, penjualanIds:pjIds, pembelianIds:pbIds});
+  prior.push({id:apId, no, tanggal:todayStr(), items:sel.map(x=>({i:x.i, qty:x.qty})), diskon:Number(diskon)||0, ongkir:Number(ongkir)||0, noPO:(noPO||'').trim(), penjualanIds:pjIds, pembelianIds:pbIds});
   q.approvals = prior;
   q.status = 'Diterima';
   q.invoiceGenerated = true; q.pembelianGenerated = true;
@@ -1827,6 +1827,7 @@ function renderApproveModal(){
         <div class="field"><label>Diskon untuk persetujuan ini (Rp)</label><input type="number" id="ap-diskon" class="mono-input" data-auto="1" value="${d.diskon}"></div>
         <div class="field"><label>Ongkir untuk persetujuan ini (Rp)</label><input type="number" id="ap-ongkir" class="mono-input" data-auto="1" value="${d.ongkir}"></div>
       </div>
+      <div class="field" style="margin-top:8px;"><label>No. PO Customer (opsional)</label><input id="ap-nopo" placeholder="mis. PO/2026/12/045"></div>
       <div style="font-size:11px;color:var(--ink-500);">Diskon dan ongkir terisi otomatis sebesar porsi barang yang dipilih dari total Quotation. Boleh diubah manual.</div>
       <div class="calc-total" style="margin-top:10px;">Total disetujui (+PPN & ongkir): <b id="ap-total"></b></div>
     </div>
@@ -2359,6 +2360,12 @@ function apTarget(kind, rec){
   if(!ap) ap = {legacy:true, id:'', diskon:Number(q.diskon)||0, ongkir:Number(q.ongkir)||0};
   return {q, ap};
 }
+function apTargetFor(kind, rec){
+  if(kind==='suratjalan'){ const pj = lookupRow('penjualan', rec.idPenjualan); return pj ? apTarget('invoice', pj) : null; }
+  return apTarget(kind, rec);
+}
+function getNoPO(t){ return t ? String((t.ap.legacy ? t.q.noPO : t.ap.noPO) || '') : ''; }
+function setNoPO(t, v){ if(t.ap.legacy) t.q.noPO = v; else t.ap.noPO = v; }
 function docTanggal(record){
   const rm = getRemarks(printKind('invoice', record), record) || {};
   return rm.tanggal || record.tanggal || todayStr();
@@ -2556,10 +2563,12 @@ function buildDocumentHTML(type, record){
       ${docFooterHTML('Hormat kami', null, activeSigner())}`;
     }
   }
+  const tpo = type==='invoice' ? apTarget('invoice',record) : type==='proforma' ? apTarget('proforma',record) : type==='suratjalan' ? apTargetFor('suratjalan',record) : null;
+  const poNo = getNoPO(tpo);
   return `<div style="box-sizing:border-box;padding:8px 14px;width:100%;">
     ${letterheadHTML()}
     <div style="text-align:center;font-size:15px;font-weight:bold;text-decoration:underline;margin-bottom:4px;">${title}</div>
-    <div style="text-align:center;font-size:11px;margin-bottom:18px;">No: ${nomor} | Tanggal: ${tanggal}</div>
+    <div style="text-align:center;font-size:11px;margin-bottom:18px;">No: ${nomor} | Tanggal: ${tanggal}${poNo?` | No. PO: ${escapeHtml(poNo)}`:''}</div>
     ${body}
     <div style="height:110px;">&nbsp;</div>
   </div>`;
@@ -2611,6 +2620,10 @@ function renderPrintOptsModal(){
   if(kind==='proforma'){
     const tipe = proformaTipe(rm);
     fields += `<div class="field"><label>Pembayaran Proforma</label><select id="pf-tipe">${PROFORMA_TIPE.map(t=>`<option value="${t}" ${t===tipe?'selected':''}>${t}</option>`).join('')}</select></div>`;
+  }
+  if(['invoice','nota','proforma','suratjalan'].indexOf(kind)>-1){
+    const tp = apTargetFor(kind, rec);
+    if(tp) fields += `<div class="field"><label>No. PO Customer (opsional)</label><input id="pf-nopo" value="${escapeHtml(getNoPO(tp))}" placeholder="mis. PO/2026/12/045"></div>`;
   }
   if(kind==='invoice' || kind==='nota' || kind==='proforma'){
     const t = apTarget(kind, rec);
@@ -2776,7 +2789,7 @@ document.addEventListener('click', function(e){
     if(belum){ showToast('Barang "'+q.items[belum.i].namaBarang+'" belum ada Harga Beli dari Procurement'); return; }
     const diskon = Number(document.getElementById('ap-diskon').value)||0;
     const ongkir = Number(document.getElementById('ap-ongkir').value)||0;
-    const n = createApproval(q.id, sel, diskon, ongkir, alasan);
+    const n = createApproval(q.id, sel, diskon, ongkir, alasan, (document.getElementById('ap-nopo')||{}).value);
     state.modal = null; render();
     showToast(n+' barang disetujui — Penjualan & draft Pembelian dibuat otomatis');
     return;
@@ -2801,6 +2814,8 @@ document.addEventListener('click', function(e){
     if(kind==='invoice'){ data.alamatKirim = val('pf-alamat'); }
     if(kind==='invoice' || kind==='nota'){ data.tanggal = val('pf-tanggal') || old.tanggal || ''; }
     data.manual = []; for(let i=0;i<MANUAL_COUNT[kind];i++) data.manual.push(val('pf-manual-'+i));
+    const poEl = document.getElementById('pf-nopo');
+    if(poEl){ const tp = apTargetFor(kind, rec); if(tp){ setNoPO(tp, poEl.value.trim()); saveEntity('quotation'); } }
     const ongEl = document.getElementById('pf-ongkir');
     if(ongEl){
       const t = apTarget(kind, rec);
