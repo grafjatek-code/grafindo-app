@@ -2344,12 +2344,20 @@ function invoiceSiblings(record){
 }
 /* Persetujuan (approval) sumber sebuah Invoice/Nota/Proforma — tempat Ongkir disimpan */
 function apTarget(kind, rec){
-  const q = kind==='proforma' ? (state.data.quotation||[]).find(x=>x.id===rec.id)
-          : (rec.quotationId ? (state.data.quotation||[]).find(x=>x.id===rec.quotationId) : null);
+  let qid = kind==='proforma' ? rec.id : rec.quotationId;
+  if(!qid){ const m = /(QUO-[^\s()]+)/.exec(rec.catatan||''); if(m) qid = m[1]; }
+  const q = qid ? (state.data.quotation||[]).find(x=>x.id===qid) : null;
   if(!q) return null;
-  const apId = kind==='proforma' ? (rec.__ap?rec.__ap.id:'') : (rec.approvalId||'');
-  const ap = quoApprovals(q).find(a=>a.id===apId);
-  return ap ? {q, ap} : null;
+  const aps = quoApprovals(q);
+  let ap;
+  if(kind==='proforma') ap = rec.__ap ? aps.find(a=>a.id===rec.__ap.id) : null;
+  else {
+    ap = rec.approvalId ? aps.find(a=>a.id===rec.approvalId) : null;
+    if(!ap) ap = aps.find(a=>(a.penjualanIds||[]).indexOf(rec.id)>-1);
+    if(!ap && aps.length===1) ap = aps[0];
+  }
+  if(!ap) ap = {legacy:true, id:'', diskon:Number(q.diskon)||0, ongkir:Number(q.ongkir)||0};
+  return {q, ap};
 }
 function docTanggal(record){
   const rm = getRemarks(printKind('invoice', record), record) || {};
@@ -2471,8 +2479,9 @@ function buildDocumentHTML(type, record){
     });
     const total = rows.reduce((a,r)=>a+(Number(r.qty)||0)*(Number(r.harga)||0),0);
     // Diskon, PPN 11%, dan ongkir mengikuti Quotation asal (transaksi manual tanpa quotation: tanpa PPN/diskon/ongkir)
-    const srcQuo = record.quotationId ? (state.data.quotation||[]).find(q=>q.id===record.quotationId) : null;
-    const srcAp = srcQuo ? quoApprovals(srcQuo).find(a=>a.id===(record.approvalId||'')) : null;
+    const tgt = apTarget('invoice', record);
+    const srcQuo = tgt ? tgt.q : (record.quotationId ? (state.data.quotation||[]).find(q=>q.id===record.quotationId) : null);
+    const srcAp = tgt ? tgt.ap : null;
     const foot = srcQuo
       ? footRowsFrom(total, srcAp?srcAp.diskon:srcQuo.diskon, srcQuo.ppn!=='Tidak', srcAp?srcAp.ongkir:srcQuo.ongkir)
       : [{label:'Total', value:total, bold:true, last:true}];
