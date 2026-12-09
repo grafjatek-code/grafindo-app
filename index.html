@@ -2188,6 +2188,7 @@ function letterheadHTML(){
   </div>`;
 }
 let PRINT_SIGN = true;
+let PRINT_TTD = true, PRINT_STEMPEL = true;
 function getSigner(username){
   const m = state.settings && state.settings.signers;
   const sg = m && m[username];
@@ -2341,7 +2342,12 @@ function findDocRecord(doctype, id){
   return null;
 }
 function invoiceSiblings(record){
-  return record.quotationId ? (state.data.penjualan||[]).filter(p=>p.quotationId===record.quotationId && (p.approvalId||'')===(record.approvalId||'')) : [record];
+  if(!record.quotationId) return [record];
+  const seen = {};
+  return (state.data.penjualan||[]).filter(p=>{
+    if(p.quotationId!==record.quotationId || (p.approvalId||'')!==(record.approvalId||'') || seen[p.id]) return false;
+    seen[p.id] = 1; return true;
+  });
 }
 /* Persetujuan (approval) sumber sebuah Invoice/Nota/Proforma — tempat Ongkir disimpan */
 function apTarget(kind, rec){
@@ -2577,10 +2583,10 @@ async function printDocument(doctype, id){
   const record = findDocRecord(doctype, id);
   if(!record){ showToast('Data tidak ditemukan'); return; }
   PRINT_SIGNER = null;
-  let sgBase = (PRINT_SIGN && state.user) ? getSigner(state.user.username) : null;
+  let sgBase = state.user ? getSigner(state.user.username) : null;
   if(sgBase){
-    const noStamp = doctype==='invoice';   // Invoice & Nota: hanya tanda tangan, stempel basah manual
-    if(noStamp) sgBase = {...sgBase, stempel:''};
+    // Nama & jabatan selalu tercetak; tanda tangan dan stempel masing-masing opsional
+    sgBase = {...sgBase, ttd: PRINT_TTD ? sgBase.ttd : '', stempel: PRINT_STEMPEL ? sgBase.stempel : ''};
     PRINT_SIGNER = {...sgBase};
     if(sgBase.ttd || sgBase.stempel){ try{ PRINT_SIGNER.gabung = await composeSignature(sgBase); }catch(e){ PRINT_SIGNER.gabung = ''; } }
   }
@@ -2639,7 +2645,10 @@ function renderPrintOptsModal(){
   }
   const sgn = getSigner(state.user.username);
   if(sgn && (sgn.ttd || sgn.stempel || sgn.nama)){
-    fields += `<div class="field"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="pf-ttd" checked style="width:auto;"> Sertakan tanda tangan${(kind==='invoice'||kind==='nota')?' (tanpa stempel — stempel basah)':' & stempel'}${sgn.nama?' ('+escapeHtml(sgn.nama)+')':''}</label></div>`;
+    const stempelDef = !(kind==='invoice' || kind==='nota');   // Invoice & Nota biasanya stempel basah
+    if(sgn.ttd) fields += `<div class="field"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="pf-ttd" checked style="width:auto;"> Sertakan tanda tangan${sgn.nama?' ('+escapeHtml(sgn.nama)+')':''}</label></div>`;
+    if(sgn.stempel) fields += `<div class="field"><label style="display:flex;align-items:center;gap:8px;"><input type="checkbox" id="pf-stempel" ${stempelDef?'checked':''} style="width:auto;"> Sertakan stempel</label></div>`;
+    if(sgn.ttd || sgn.stempel) fields += `<div style="font-size:11px;color:var(--ink-500);margin:-6px 0 8px;">Nama & jabatan tetap tercetak. Kosongkan centang untuk tanda tangan/stempel basah.</div>`;
   }
   let manualHtml = '';
   for(let i=0;i<MANUAL_COUNT[kind];i++){
@@ -2770,6 +2779,7 @@ document.addEventListener('click', function(e){
   }
   if(action==='approve-confirm'){
     const m = state.modal; if(!m || m.type!=='approve') return;
+    if(state._apBusy) return; state._apBusy = true; setTimeout(()=>{ state._apBusy = false; }, 2000);
     const q = (state.data.quotation||[]).find(x=>x.id===m.id); if(!q) return;
     const sel = [], alasan = {};
     for(let i=0;i<q.items.length;i++){
@@ -2825,8 +2835,9 @@ document.addEventListener('click', function(e){
         saveEntity('quotation');
       }
     }
-    const ttdBox = document.getElementById('pf-ttd');
-    PRINT_SIGN = ttdBox ? ttdBox.checked : true;
+    const ttdBox = document.getElementById('pf-ttd'), stBox = document.getElementById('pf-stempel');
+    PRINT_TTD = ttdBox ? ttdBox.checked : true;
+    PRINT_STEMPEL = stBox ? stBox.checked : true;
     const h = remarksHolder(kind, rec);
     h.rec.docRemarks = h.rec.docRemarks || {};
     h.rec.docRemarks[rmKey(kind, rec)] = data;
